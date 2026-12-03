@@ -1,0 +1,1 @@
+![The composer status row with an added cost pill next to the token pills](preview.svg)

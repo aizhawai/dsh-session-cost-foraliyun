@@ -1,0 +1,52 @@
+{
+  "name": "dsh-session-cost-foraliyun",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A DSH composer pill that prices each session with a peak / off-peak rate card, defaulting to Aliyun Model Studio pay-as-you-go DeepSeek billing.",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "session-cost",
+    "billing",
+    "aliyun",
+    "deepseek"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aizhawai/dsh-session-cost-foraliyun.git"
+  },
+  "homepage": "https://github.com/aizhawai/dsh-session-cost-foraliyun#readme",
+  "bugs": {
+    "url": "https://github.com/aizhawai/dsh-session-cost-foraliyun/issues"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
+  "scripts": {
+    "test": "node test/fold.mjs"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+    }
+  }
+}

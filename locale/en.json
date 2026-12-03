@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Session cost",
+    "description": "Adds a cost pill beside the composer's token pills that shows what the open session has billed so far, priced with a peak / off-peak rate card, and lists the cost per model. The default rate card is Aliyun Model Studio pay-as-you-go DeepSeek billing: every day 08:00-22:00 Beijing time is peak and the remaining hours cost half, where peak is 0.04 CNY per million cache-hit input tokens, 2 CNY per million cache-miss input tokens and 8 CNY per million output tokens. Add more models, change the windows and rates, or point the row at another built-in preset in the plugin config; a model with no matching rate is marked as not counted. Requests are bucketed by the timestamp of the event that settled them, and a retried attempt is billed separately. The pill reads only the session log without sending anything; turning the plugin off removes the pill and the sessionCost projection.",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300" role="img" aria-label="A composer card with token pills; the cost pill is highlighted">
+  <g fill="none" stroke="#8a8f98" stroke-width="2" stroke-linecap="round" opacity="0.65">
+    <rect x="88" y="34" width="464" height="34" rx="17"/>
+    <rect x="88" y="84" width="330" height="34" rx="17" opacity="0.6"/>
+  </g>
+  <rect x="64" y="136" width="512" height="126" rx="26" fill="#8a8f98" fill-opacity="0.1"/>
+  <rect x="64" y="136" width="512" height="126" rx="26" fill="none" stroke="#8a8f98" stroke-width="2" opacity="0.5"/>
+  <g fill="#8a8f98" fill-opacity="0.35">
+    <rect x="96" y="214" width="62" height="26" rx="13"/>
+    <rect x="168" y="214" width="54" height="26" rx="13"/>
+  </g>
+  <rect x="240" y="210" width="86" height="34" rx="17" fill="#247bbf"/>
+  <g stroke="#ffffff" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="262" cy="227" r="9"/>
+    <path d="M257.5 221.5 L262 226 L266.5 221.5"/>
+    <path d="M262 226 L262 233"/>
+    <path d="M258.2 228.2 H265.8"/>
+    <path d="M258.2 231 H265.8"/>
+  </g>
+  <g fill="#247bbf">
+    <rect x="278" y="222" width="34" height="4" rx="2"/>
+    <rect x="278" y="230" width="22" height="4" rx="2" opacity="0.55"/>
+  </g>
+  <rect x="96" y="166" width="150" height="10" rx="5" fill="#8a8f98" fill-opacity="0.25"/>
+  <rect x="96" y="184" width="96" height="10" rx="5" fill="#8a8f98" fill-opacity="0.18"/>
+</svg>
