@@ -424,7 +424,7 @@ window.__ModuleLoader__.load({
       boxSizing: 'border-box',
       maxWidth: '100%',
       padding: '2px 8px',
-      border: '0.5px solid transparent',
+      border: 'none',
       borderRadius: '7px',
       background: 'transparent',
       color: 'var(--dsw-alias-label-tertiary)',
@@ -436,11 +436,12 @@ window.__ModuleLoader__.load({
       transition: 'background 120ms ease, color 120ms ease',
     }
 
+    // Same treatment as the shipped pills: no outline, only a light grey fill
+    // while hovered or while the panel is open.
     const pillActiveStyle = {
       ...pillStyle,
-      borderColor: 'var(--dsw-alias-border-l1)',
-      background: 'var(--dsw-alias-bg-layer-1)',
-      color: 'var(--dsw-alias-label-primary)',
+      background: 'var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-2))',
+      color: 'var(--dsw-alias-label-secondary)',
     }
 
     const panelStyle = {
@@ -842,6 +843,7 @@ window.__ModuleLoader__.load({
       const readProjection = typeof props.useProjection === 'function' ? props.useProjection : noProjection
       const payload = readProjection('sessionCost')
       const [open, setOpen] = React.useState(false)
+      const [hovered, setHovered] = React.useState(false)
       const [editing, setEditing] = React.useState(false)
       const [anchor, setAnchor] = React.useState(null)
       const [draft, setDraft] = React.useState(null)
@@ -994,11 +996,15 @@ window.__ModuleLoader__.load({
       return h('span', { ref: rootRef, 'data-composer-stat': 'cost', style: anchorStyle },
         h('button', {
           type: 'button',
-          style: open ? pillActiveStyle : pillStyle,
+          style: open || hovered ? pillActiveStyle : pillStyle,
           'aria-expanded': open,
           'aria-haspopup': 'dialog',
           'aria-label': t('pill.aria', { amount }),
           onClick: toggle,
+          onPointerEnter: () => setHovered(true),
+          onPointerLeave: () => setHovered(false),
+          onFocus: () => setHovered(true),
+          onBlur: () => setHovered(false),
         }, h(CoinIcon, null), text),
         floating)
     }
