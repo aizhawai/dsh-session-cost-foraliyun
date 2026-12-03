@@ -1,1 +1,1 @@
-![The composer status row with an added cost pill next to the token pills](preview.svg)
+![The composer dock with an added cost pill beside the activity and usage pills](preview.svg)

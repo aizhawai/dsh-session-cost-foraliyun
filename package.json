@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-cost-foraliyun",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "A DSH composer pill that prices each session with a peak / off-peak rate card, defaulting to Aliyun Model Studio pay-as-you-go DeepSeek billing.",
@@ -39,7 +39,7 @@
     "icon.svg"
   ],
   "scripts": {
-    "test": "node test/fold.mjs"
+    "test": "node test/fold.mjs && node test/pricing.mjs"
   },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },

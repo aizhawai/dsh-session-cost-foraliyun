@@ -1,1 +1,1 @@
-![在输入框下方状态栏的 token 徽标旁新增一个费用徽标](preview.svg)
+![在输入框下方的状态栏里、activity 与 usage 徽标旁新增一个费用徽标](preview.svg)
