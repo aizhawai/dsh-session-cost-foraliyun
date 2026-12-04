@@ -1,0 +1,89 @@
+{
+  "format": 1,
+  "title": {
+    "zh": "aizhawai 的 DSH 插件",
+    "en": "DSH plugins by aizhawai"
+  },
+  "description": {
+    "zh": "个人维护的 DSH 插件索引。在 DSH 的「插件 → 发现」里添加这个索引地址即可浏览并安装。",
+    "en": "A small personal index of DSH plugins. Add this index URL under Plugins → Discover to browse and install them."
+  },
+  "metadata": {
+    "categories": {
+      "billing": {
+        "title": { "zh": "计费与用量", "en": "Billing & usage" }
+      },
+      "ui": {
+        "title": { "zh": "界面增强", "en": "Interface" }
+      }
+    },
+    "labels": {
+      "aliyun": {
+        "title": { "zh": "阿里云", "en": "Aliyun" }
+      },
+      "cost": {
+        "title": { "zh": "费用", "en": "Cost" }
+      }
+    }
+  },
+  "plugins": [
+    {
+      "name": "dsh-session-cost-foraliyun",
+      "title": {
+        "zh": "会话费用（阿里云按量计费）",
+        "en": "Session cost for Aliyun pay-as-you-go"
+      },
+      "description": {
+        "zh": "输入框下方的费用徽标：按阿里云百炼的峰谷价目实时估算这条会话花了多少，主会话和每个子 agent 分开列，价目可以自己改。官方账单要等小时级到 T+1，这里当场就能看到。",
+        "en": "A composer pill that prices the session as it runs with Aliyun Model Studio peak / off-peak rates, splitting the main session from each sub-agent, with an editable rate card."
+      },
+      "icon": "https://cdn.jsdelivr.net/gh/aizhawai/dsh-session-cost-foraliyun@main/icon.svg",
+      "author": "aizhawai",
+      "homepage": "https://github.com/aizhawai/dsh-session-cost-foraliyun#readme",
+      "repository": {
+        "url": "https://github.com/aizhawai/dsh-session-cost-foraliyun"
+      },
+      "metadata": {
+        "category": "billing",
+        "keywords": [
+          "cost",
+          "cost tracking",
+          "session cost",
+          "token usage",
+          "billing",
+          "spend",
+          "peak off-peak",
+          "aliyun",
+          "model studio",
+          "bailian",
+          "deepseek",
+          "deepseek flash",
+          "subagent",
+          "费用",
+          "花费",
+          "计费",
+          "账单",
+          "峰谷",
+          "阿里云",
+          "百炼",
+          "子agent"
+        ],
+        "labels": ["aliyun", "cost"]
+      },
+      "versions": [
+        {
+          "version": "1.2.0",
+          "publishTimestamp": 1796353384,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/aizhawai/dsh-session-cost-foraliyun",
+            "commit": "3278cf37f17404f237baf12941833dddbc0232fa"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5"
+          }
+        }
+      ]
+    }
+  ]
+}
