@@ -51,6 +51,12 @@ const passthrough = { parse: (value) => value }
 /** Route the Client uses to read and write the shared rate card. */
 const CARD_ROUTE = '/api/session-cost/card'
 
+/** Route the Client uses to read the priced sub-agent tree of one session. */
+const CHILDREN_ROUTE = '/api/session-cost/children'
+
+/** Upper bound on children reported for one tree, so one wide fan-out stays cheap. */
+const MAX_CHILDREN = 40
+
 /**
  * Absolute path of the shared card file. It lives beside the profile so the
  * card follows the profile across browsers and restarts.
@@ -278,6 +284,31 @@ function bookModel(byModel, part) {
 }
 
 /**
+ * Shape one folded state into the client-visible bucket payload.
+ *
+ * Both this session's own projection and the per-child payloads served to the
+ * Client go through here, so a child's cost is read exactly like the parent's:
+ * the Host never prices anything, it only exports the same minute buckets.
+ * @param state - folded projection state.
+ * @param card - the default rate card (only its currency is reported).
+ * @returns the client-facing payload without a rate card.
+ */
+function usageView(state, card) {
+  const models = Object.keys(state.byModel).map((key) => {
+    const model = state.byModel[key]
+    const minutes = Object.keys(model.minutes)
+      .map(minute => Number(minute))
+      .sort((left, right) => left - right)
+      .map((minute) => {
+        const bucket = model.minutes[String(minute)]
+        return [minute, bucket.hit, bucket.miss, bucket.out]
+      })
+    return { model: key, name: model.name, minutes }
+  })
+  return { currency: card.currency, models }
+}
+
+/**
  * Build the projection definition for one default card.
  * @param card - the default rate card.
  * @returns the `sessionCost` projection definition.
@@ -285,14 +316,21 @@ function bookModel(byModel, part) {
 function defineSessionCost(card) {
   return {
     key: 'sessionCost',
-    stateVersion: 7,
+    stateVersion: 8,
     stateSchema: passthrough,
-    init: () => ({
+    init: (_header, inheritedEventCount) => ({
       route: null,
       byModel: {},
       last: null,
+      // A seeded Session (a fork, or a fork of a sub-agent) replays its
+      // ancestor's events through this fold. Those events were billed in the
+      // ancestor's own Session, so folding them again would count the same
+      // tokens twice; only the log's own suffix is billable here.
+      floor: typeof inheritedEventCount === 'number' && inheritedEventCount > 0 ? inheritedEventCount : 0,
     }),
     apply: (state, event) => {
+      if (event.seq < state.floor) return state
+
       if (event.type === 'request/header') {
         const header = event.data !== null && typeof event.data === 'object' ? event.data.header : undefined
         const call = header !== null && typeof header === 'object' ? header.config : undefined
@@ -350,40 +388,235 @@ function defineSessionCost(card) {
     wire: {
       summary: false,
       viewSchema: passthrough,
-      view: (state) => {
-        const models = Object.keys(state.byModel).map((key) => {
-          const model = state.byModel[key]
-          const minutes = Object.keys(model.minutes)
-            .map(minute => Number(minute))
-            .sort((left, right) => left - right)
-            .map((minute) => {
-              const bucket = model.minutes[String(minute)]
-              return [minute, bucket.hit, bucket.miss, bucket.out]
-            })
-          return { model: key, name: model.name, minutes }
-        })
-        return {
-          currency: card.currency,
-          defaultCard: card,
-          models,
-        }
-      },
+      view: (state) => ({ ...usageView(state, card), defaultCard: card }),
     },
+  }
+}
+
+/**
+ * A readable label for one catalog row.
+ * @param entry - descendant list entry.
+ * @param id - the child's session id.
+ * @returns a non-empty display name.
+ */
+function childNameOf(entry, id) {
+  const path = typeof entry.path === 'string' ? entry.path.trim() : ''
+  // A path is the model-facing address from the root; its last segment is the
+  // child's own name, while the full path stays available to the tooltip.
+  const own = path === '' ? '' : path.slice(path.lastIndexOf('/') + 1)
+  const candidates = [own, entry.name, entry.label]
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim() !== '') return candidate.trim()
+  }
+  return id.length > 12 ? `${id.slice(0, 8)}…` : id
+}
+
+/**
+ * Flatten a lineage tree into billable sub-agent rows in pre-order.
+ *
+ * Only sessions whose header records `origin: 'subagent'` count: an ordinary
+ * fork copies its source's history and leads an independent tree, so billing
+ * it here would report someone else's work twice.
+ * @param nodes - lineage nodes of one tree.
+ * @param depth - depth of these nodes below the root.
+ * @param parentId - the session these nodes hang under.
+ * @returns the flattened rows.
+ */
+function flattenDescendants(nodes, depth, parentId) {
+  const rows = []
+  for (const node of Array.isArray(nodes) ? nodes : []) {
+    if (node === null || typeof node !== 'object') continue
+    const session = node.session !== null && typeof node.session === 'object' ? node.session : undefined
+    const header = session === undefined ? undefined : session.header
+    const id = header !== null && typeof header === 'object' ? header.id : undefined
+    const childParent = typeof id === 'string' ? id : parentId
+    if (typeof id === 'string' && id !== '' && header.origin === 'subagent') {
+      rows.push({ id, depth, parentId })
+    }
+    rows.push(...flattenDescendants(node.descendants, depth + 1, childParent))
+  }
+  return rows
+}
+
+/**
+ * Index the durable sub-agent catalog of one root session.
+ *
+ * The catalog supplies the model-facing names and the live activity flag that
+ * a session header does not carry. It is optional enrichment: a profile
+ * without the sub-agent service still reports billable children by lineage.
+ * @param get - service resolver.
+ * @param rootId - the session whose catalog is read.
+ * @returns a map from child session id to its catalog facts.
+ */
+async function catalogIndex(get, rootId) {
+  const index = new Map()
+  let subagents
+  try {
+    subagents = get('subagents')
+  } catch {
+    return index
+  }
+  if (subagents === undefined || subagents === null || typeof subagents.listDescendants !== 'function') return index
+  let entries
+  try {
+    entries = await subagents.listDescendants(rootId)
+  } catch {
+    return index
+  }
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (entry === null || typeof entry !== 'object' || entry.kind !== 'child') continue
+    if (typeof entry.id !== 'string' || entry.id === '') continue
+    index.set(entry.id, {
+      name: childNameOf(entry, entry.id),
+      path: typeof entry.path === 'string' ? entry.path : undefined,
+      activity: entry.activity === 'running' ? 'running' : 'inactive',
+    })
+  }
+  return index
+}
+
+/**
+ * The label of a child the catalog does not name.
+ * @param query - the session query service.
+ * @param id - child session id.
+ * @returns the session title when it has one, else a short id.
+ */
+async function fallbackName(query, id) {
+  try {
+    if (typeof query.readTitle === 'function') {
+      const title = await query.readTitle(id)
+      const text = title !== null && typeof title === 'object' ? title.title : undefined
+      if (typeof text === 'string' && text.trim() !== '') return text.trim()
+    }
+  } catch {
+    // An unreadable title is not worth failing the row over.
+  }
+  return id.length > 12 ? `${id.slice(0, 8)}…` : id
+}
+
+/**
+ * Collect the priced bucket payload of every sub-agent session under one root.
+ *
+ * Discovery walks the session lineage (`ctx.sessionQuery.traceSession`), so a
+ * finished child is reported long after its Agent is gone, and a forked
+ * sub-agent that never entered the catalog still counts. Each child's own
+ * `sessionCost` buckets are read through the same service, which folds a live
+ * or stored log without attaching or resuming an Agent. Nothing is priced
+ * here: the Client applies the one rate card to every payload.
+ * @param ctx - plugin context.
+ * @param rootId - the session whose tree is read.
+ * @param card - the default rate card.
+ * @returns `{ currency, children }` or a reason why nothing could be listed.
+ */
+async function collectChildren(ctx, rootId, card) {
+  const get = typeof ctx.get === 'function' ? name => ctx.get(name) : () => undefined
+  let query
+  try {
+    query = get('sessionQuery')
+  } catch {
+    return { children: [], reason: 'services-unavailable' }
+  }
+  if (query === undefined || query === null
+    || typeof query.traceSession !== 'function'
+    || typeof query.observeSession !== 'function') {
+    return { children: [], reason: 'session-query-unavailable' }
+  }
+
+  let trace
+  try {
+    trace = await query.traceSession(rootId)
+  } catch {
+    return { children: [], reason: 'lineage-unavailable' }
+  }
+  const rows = flattenDescendants(trace === null || typeof trace !== 'object' ? [] : trace.descendants, 1, rootId)
+  if (rows.length === 0) return { currency: card.currency, children: [] }
+  const catalog = await catalogIndex(get, rootId)
+
+  const children = []
+  for (const row of rows) {
+    if (children.length >= MAX_CHILDREN) break
+    let observation
+    try {
+      observation = await query.observeSession(row.id, { projectionMode: 'all' })
+      const snapshot = observation === null || typeof observation !== 'object' ? undefined : observation.projections
+      const values = snapshot === null || typeof snapshot !== 'object' ? undefined : snapshot.values
+      const view = values === null || typeof values !== 'object' ? undefined : values.sessionCost
+      const models = view !== null && typeof view === 'object' && Array.isArray(view.models) ? view.models : []
+      // A child that never billed has nothing to add, and no row to explain.
+      if (models.length === 0) continue
+      const known = catalog.get(row.id)
+      children.push({
+        id: row.id,
+        parentId: row.parentId,
+        depth: row.depth,
+        name: known === undefined ? await fallbackName(query, row.id) : known.name,
+        path: known === undefined ? undefined : known.path,
+        activity: known === undefined ? 'inactive' : known.activity,
+        models,
+      })
+    } catch {
+      // One unreadable child must not hide the rest of the tree.
+    } finally {
+      const release = observation === undefined || observation === null ? undefined : observation[Symbol.dispose]
+      if (typeof release === 'function') release.call(observation)
+    }
+  }
+  return { currency: card.currency, children }
+}
+
+/**
+ * Serve the sub-agent tree of one session to the page.
+ * @param ctx - plugin context.
+ * @param card - the default rate card.
+ * @returns a `webServer` route handler.
+ */
+function childrenHandler(ctx, card) {
+  return async (request, response) => {
+    const send = (status, payload) => {
+      response.statusCode = status
+      response.setHeader('content-type', 'application/json; charset=utf-8')
+      response.setHeader('cache-control', 'no-store')
+      response.end(JSON.stringify(payload))
+    }
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      response.setHeader('allow', 'GET, HEAD')
+      send(405, { error: 'method not allowed' })
+      return
+    }
+    let session
+    try {
+      session = new URL(request.url === undefined ? '/' : request.url, 'http://localhost').searchParams.get('session')
+    } catch {
+      send(400, { error: 'invalid url' })
+      return
+    }
+    if (typeof session !== 'string' || session.trim() === '' || session.length > 200) {
+      send(400, { error: 'missing session' })
+      return
+    }
+    send(200, await collectChildren(ctx, session.trim(), card))
   }
 }
 
 export const inject = ['sessionProjections']
 
 /**
- * Register the session-cost projection and the shared-card route.
+ * Register the session-cost projection and the two read/write routes.
+ *
+ * The routes live in an injected child plugin rather than a `ctx.get` guard:
+ * the web carrier may mount after this row, and a guard would silently drop
+ * both routes for that whole boot.
  * @param ctx - plugin context.
  * @param config - the loader row's config.
  */
 export async function apply(ctx, config) {
-  await ctx.sessionProjections.register(defineSessionCost(resolveCard(config)))
-  // Optional: profiles without a browser carrier have no web server to attach to.
-  const webServer = typeof ctx.get === 'function' ? ctx.get('webServer') : undefined
-  if (webServer !== undefined) {
-    ctx.effect(() => webServer.register({ kind: 'exact', path: CARD_ROUTE, handler: cardHandler() }))
-  }
+  const card = resolveCard(config)
+  await ctx.sessionProjections.register(defineSessionCost(card))
+  ctx.inject(['webServer'], (scope) => {
+    scope.effect(() => scope.webServer.register({ kind: 'exact', path: CARD_ROUTE, handler: cardHandler() }))
+    scope.effect(() => scope.webServer.register({ kind: 'exact', path: CHILDREN_ROUTE, handler: childrenHandler(ctx, card) }))
+  })
 }
+
+/** Exposed for `test/subagent.mjs`; not part of the runtime contract. */
+export const __test = { collectChildren, usageView }

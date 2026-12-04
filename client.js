@@ -38,6 +38,14 @@ window.__ModuleLoader__.load({
       'detail.tokens': '{count} tokens',
       'panel.title': '本会话费用',
       'panel.models': '按模型',
+      'panel.total': '费用合计',
+      'panel.main': '主会话',
+      'panel.mainModels': '主会话 · 按模型',
+      'panel.subagentDetail': '子 agent 明细',
+      'panel.subagents': '子 agent',
+      'panel.subagentRunning': '运行中',
+      'panel.grandTotal': '含子 agent 总计',
+      'panel.childUnpriced': '无价目',
       'panel.none': '本会话还没有计费记录',
       'panel.noPrice': '无价目',
       'panel.edit': '配置价目',
@@ -86,6 +94,14 @@ window.__ModuleLoader__.load({
       'detail.tokens': '{count} tokens',
       'panel.title': 'Session cost',
       'panel.models': 'By model',
+      'panel.total': 'Cost total',
+      'panel.main': 'Main session',
+      'panel.mainModels': 'Main session · by model',
+      'panel.subagentDetail': 'Sub-agent detail',
+      'panel.subagents': 'Sub-agents',
+      'panel.subagentRunning': 'running',
+      'panel.grandTotal': 'Total incl. sub-agents',
+      'panel.childUnpriced': 'no rate',
       'panel.none': 'Nothing billed in this session yet',
       'panel.noPrice': 'no rate',
       'panel.edit': 'Configure rates',
@@ -254,7 +270,41 @@ window.__ModuleLoader__.load({
       }
     }
 
-    // ------------------------------------------------------------- card store
+    /**
+ * Price this session together with the child sessions under it.
+ *
+ * The parent payload and every child payload carry the same minute buckets, so
+ * one card prices them all: nothing is re-derived and the parent's own total
+ * is untouched. Children already priced inside the parent are never added —
+ * a child session bills in its own log, so its buckets are disjoint.
+ * @param payload - this session's `sessionCost` projection value.
+ * @param children - child payloads served by the Host.
+ * @param card - rate card in effect.
+ * @returns the parent view, one row per child, and the tree totals.
+ */
+function summarizeTree(payload, children, card) {
+  const self = priceSession(payload, card)
+  const rows = []
+  for (const child of Array.isArray(children) ? children : []) {
+    if (child === null || typeof child !== 'object') continue
+    if (!Array.isArray(child.models) || child.models.length === 0) continue
+    const view = priceSession({ models: child.models }, card)
+    const id = typeof child.id === 'string' ? child.id : ''
+    rows.push({
+      id,
+      name: typeof child.name === 'string' && child.name !== '' ? child.name : id,
+      path: typeof child.path === 'string' ? child.path : undefined,
+      depth: Number.isInteger(child.depth) && child.depth > 0 ? child.depth : 1,
+      running: child.activity === 'running',
+      cost: view.totalCost,
+      priced: view.priced,
+    })
+  }
+  const childCost = rows.reduce((total, row) => total + row.cost, 0)
+  return { self, rows, childCost, grandTotal: self.totalCost + childCost }
+}
+
+// ------------------------------------------------------------- card store
 
     /**
      * Normalize a stored or edited card.
@@ -370,6 +420,43 @@ window.__ModuleLoader__.load({
         }).catch(() => {})
       } catch {
         // The local copy stays authoritative when the route is unreachable.
+      }
+    }
+
+    // ----------------------------------------------------------- child tree
+
+    const CHILDREN_ROUTE = '/api/session-cost/children'
+
+    /**
+     * Read the priced child payloads of one session from the Host.
+     * @param sessionId - the session whose tree is read.
+     * @returns the child list, or null when the tree is unavailable.
+     */
+    async function fetchChildren(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return null
+      try {
+        const response = await fetch(`${CHILDREN_ROUTE}?session=${encodeURIComponent(sessionId)}`, { credentials: 'same-origin' })
+        if (!response.ok) return null
+        const body = await response.json()
+        if (body === null || typeof body !== 'object' || !Array.isArray(body.children)) return null
+        return body.children
+      } catch {
+        return null
+      }
+    }
+
+    /**
+     * Whether two child lists carry the same payload, so a poll that changed
+     * nothing leaves the panel alone.
+     * @param left - previous list.
+     * @param right - incoming list.
+     * @returns true when nothing visible changed.
+     */
+    function sameChildren(left, right) {
+      try {
+        return JSON.stringify(left) === JSON.stringify(right)
+      } catch {
+        return false
       }
     }
 
@@ -666,7 +753,7 @@ window.__ModuleLoader__.load({
      * @param props - translate seat, priced view, and the edit callback.
      * @returns the summary body.
      */
-    function Summary({ t, view, onEdit }) {
+    function Summary({ t, view, onEdit, tree }) {
       const prefix = moneyPrefix(view.currency)
       const parts = []
       if (view.peakEnabled) parts.push([t('detail.peak'), view.peakCost], [t('detail.offPeak'), view.offPeakCost])
@@ -678,6 +765,16 @@ window.__ModuleLoader__.load({
       ]
 
       return h('div', null,
+        // With children the panel answers "who spent it": the main session and
+        // the whole sub-agent tree are two separate numbers, and the header
+        // above carries their sum.
+        tree !== null && h('div', null,
+          h('div', { style: rowStyle },
+            h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, t('panel.main')),
+            h('span', { style: rowValueStyle }, prefix + formatAmount(view.totalCost))),
+          h('div', { style: rowStyle },
+            h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, `${t('panel.subagents')} (${tree.rows.length})`),
+            h('span', { style: rowValueStyle }, prefix + formatAmount(tree.childCost)))),
         parts.length > 0 && h('div', { style: rowStyle },
           h('span', { style: rowLabelStyle }, parts[0][0]),
           h('span', { style: rowValueStyle }, prefix + formatAmount(parts[0][1]))),
@@ -690,13 +787,21 @@ window.__ModuleLoader__.load({
             h('span', { style: rowLabelStyle }, tokenRows.map(([label, value]) => `${label} ${formatTokens(value)}`).join(' · ')),
             h('span', { style: rowValueStyle }, ''))),
         h('div', { style: groupStyle },
-          h('div', { style: groupTitleStyle }, t('panel.models')),
+          h('div', { style: groupTitleStyle }, tree !== null ? t('panel.mainModels') : t('panel.models')),
           view.models.length === 0
             ? h('div', { style: mutedStyle }, t('panel.none'))
             : view.models.map((row, index) => h('div', { key: `m${index}`, style: rowStyle },
               h('span', { style: rowLabelStyle }, row.model),
               h('span', { style: { ...rowValueStyle, color: row.priced ? undefined : 'var(--dsw-alias-state-warn-primary)' } },
                 row.priced ? `${prefix}${formatAmount(row.cost)}` : t('panel.noPrice'))))),
+        tree !== null && h('div', { style: groupStyle },
+          h('div', { style: groupTitleStyle }, t('panel.subagentDetail')),
+          tree.rows.map((row, index) => h('div', { key: `c${index}`, style: rowStyle, title: row.path },
+            h('span', { style: { ...rowLabelStyle, paddingLeft: `${Math.max(0, row.depth - 1) * 12}px` } },
+              row.name,
+              row.running && h('span', { style: { ...mutedStyle, marginLeft: '6px', fontSize: '11px' } }, t('panel.subagentRunning'))),
+            h('span', { style: { ...rowValueStyle, color: row.priced ? undefined : 'var(--dsw-alias-state-warn-primary)' } },
+              row.priced ? `${prefix}${formatAmount(row.cost)}` : t('panel.childUnpriced'))))),
         h('div', { style: { display: 'flex', justifyContent: 'flex-end', marginTop: '12px' } },
           h('button', { type: 'button', style: linkButtonStyle, onClick: onEdit }, t('panel.edit'))))
     }
@@ -849,8 +954,10 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = React.useState(null)
       const [saved, setSaved] = React.useState(false)
       const [card, setCard] = React.useState(null)
+      const [children, setChildren] = React.useState([])
       const rootRef = React.useRef(null)
       const panelRef = React.useRef(null)
+      const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
 
       const defaultCard = payload !== undefined && payload !== null && payload.defaultCard !== undefined
         ? payload.defaultCard
@@ -869,6 +976,28 @@ window.__ModuleLoader__.load({
           cancelled = true
         }
       }, [defaultCard])
+
+      React.useEffect(() => {
+        if (!open) return undefined
+        let cancelled = false
+        let timer = null
+        // The tree is only read while the panel is open: a running child costs
+        // change as it streams, so poll, but never wake the Host for a closed pill.
+        const load = () => {
+          fetchChildren(sessionId).then((list) => {
+            if (cancelled || list === null) return
+            setChildren((previous) => (sameChildren(previous, list) ? previous : list))
+          })
+        }
+        load()
+        if (typeof window !== 'undefined' && typeof window.setInterval === 'function') {
+          timer = window.setInterval(load, 6000)
+        }
+        return () => {
+          cancelled = true
+          if (timer !== null) window.clearInterval(timer)
+        }
+      }, [open, sessionId])
 
       React.useEffect(() => {
         if (!open) return undefined
@@ -897,6 +1026,9 @@ window.__ModuleLoader__.load({
 
       const view = priceSession(payload, card)
       const billed = view.hitTokens + view.missTokens + view.outputTokens
+      const tree = summarizeTree(payload, children, card)
+      // A tree whose children all billed nothing has no row worth a heading.
+      const pricedTree = tree.rows.length > 0 ? tree : null
       // The button stays reachable before the first billed call so the rate card
       // can still be edited (or repaired) from an empty session.
       const amount = moneyPrefix(view.currency) + formatAmount(view.totalCost)
@@ -971,7 +1103,7 @@ window.__ModuleLoader__.load({
           }),
           onRemove: (index) => setDraft({ ...draft, models: draft.models.filter((entry, position) => position !== index) }),
         })
-        : h(Summary, { t, view, onEdit: startEdit })
+        : h(Summary, { t, view, onEdit: startEdit, tree: pricedTree })
 
       const panelElement = open
         ? h('div', {
@@ -980,8 +1112,8 @@ window.__ModuleLoader__.load({
           style: { ...panelStyle, ...(createPortal !== null ? panelPosition : { position: 'static', width: '100%' }) },
         },
         h('div', { style: headerStyle },
-          h('span', { style: headerTitleStyle }, t('panel.title')),
-          h('span', { style: headerValueStyle }, amount)),
+          h('span', { style: headerTitleStyle }, pricedTree !== null ? t('panel.total') : t('panel.title')),
+          h('span', { style: headerValueStyle }, pricedTree !== null ? moneyPrefix(view.currency) + formatAmount(pricedTree.grandTotal) : amount)),
         h('div', { style: bodyStyle },
           saved && h('div', { style: { ...mutedStyle, fontSize: '11px', marginBottom: '6px' } }, t('panel.saved')),
           body))
@@ -1050,7 +1182,7 @@ window.__ModuleLoader__.load({
         }, guarded(CostPill)))
       },
       // Exposed for `test/pricing.mjs`; not part of the runtime contract.
-      __test: { priceSession, normalizeCard, segmentOf, parseWindow },
+      __test: { priceSession, normalizeCard, segmentOf, parseWindow, summarizeTree },
     }
   },
 })

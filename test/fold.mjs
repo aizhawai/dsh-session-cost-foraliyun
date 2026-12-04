@@ -7,6 +7,9 @@ async function definitionFor(config) {
   const captured = {}
   const ctx = {
     get: () => undefined,
+    // A profile without a browser carrier never injects `webServer`, so the
+    // route child never starts; this suite only exercises the projection.
+    inject: () => {},
     sessionProjections: {
       register: async (definition) => {
         captured.definition = definition
