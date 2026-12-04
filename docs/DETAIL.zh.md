@@ -1,1 +1,1 @@
-![在输入框下方的状态栏里、activity 与 usage 徽标旁新增一个费用徽标](preview.svg)
+![费用面板把主会话与子 agent 的花费分开显示，并给出含子 agent 的合计](preview.png)

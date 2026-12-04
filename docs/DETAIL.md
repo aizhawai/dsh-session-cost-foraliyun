@@ -1,1 +1,1 @@
-![The composer dock with an added cost pill beside the activity and usage pills](preview.svg)
+![The cost panel splits the main session from its sub-agents and shows a combined total](preview.png)

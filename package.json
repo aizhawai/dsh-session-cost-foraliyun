@@ -9,10 +9,27 @@
     "dsh-plugin",
     "deepseek-harness",
     "session-cost",
+    "cost",
+    "cost-tracking",
+    "token",
+    "usage",
+    "spend",
     "billing",
     "aliyun",
-    "deepseek"
+    "model-studio",
+    "deepseek",
+    "deepseek-flash",
+    "subagent",
+    "费用",
+    "话费",
+    "计费",
+    "账单",
+    "峰谷",
+    "子agent"
   ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.5"
+  },
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -35,8 +52,12 @@
     "README.md",
     "LICENSE",
     "locale/*.json",
-    "docs",
-    "icon.svg"
+    "icon.svg",
+    "docs/WHY.md",
+    "docs/SUBAGENT-COST.md",
+    "docs/DETAIL.md",
+    "docs/DETAIL.zh.md",
+    "docs/preview.png"
   ],
   "scripts": {
     "test": "node test/fold.mjs && node test/pricing.mjs && node test/subagent.mjs"

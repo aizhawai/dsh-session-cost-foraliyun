@@ -1,19 +1,21 @@
 # dsh-session-cost-foraliyun
 
-给 DeepSeek Harness（DSH）输入框下方的状态栏加一个**费用按钮**：点开可以看本会话花了多少钱、每个模型各花多少，并能在面板里**可视化配置**价目、峰谷时段、节假日开关。
+**在 DSH 输入框下方实时显示这条会话花了多少钱——主会话和每个子 agent 分开算，价目按阿里云百炼按量计费、可以自己改。**
 
-默认价目适配**阿里云百炼按量付费**的 DeepSeek 模型；每个模型都可以单独开关「峰谷计价」和「节假日按谷价」。
+![费用面板：主会话与子 agent 分开显示](docs/preview.png)
 
-**主会话和子 agent 的花费分开看**，价目可以自己改，专为「阿里云按量计费账单出得太慢」这个场景做的实时估算。为什么用它、有哪些独特优势、每个数字怎么看、怎么配价目 → **[docs/WHY.md](docs/WHY.md)**。
+```text
+plugin_manager install_bundle  target=github:aizhawai/dsh-session-cost-foraliyun
+```
 
-![输入框下方状态栏里的费用按钮](docs/preview.svg)
+阿里云百炼（Model Studio）的按量计费账单通常要等小时级到 T+1，而且只有账户级汇总，不会告诉你"这次会话、这个子 agent 花了多少"。这个插件按会话粒度、按**结算分钟**实时估算：峰谷自动分段、缓存命中与未命中分开计价、多模型分行，子 agent 的花费也能拆出来。为什么用它、独特优势、每个数字怎么看、怎么配价目 → **[docs/WHY.md](docs/WHY.md)**。
 
 ## 功能
 
-- 在输入框下方的状态栏（插件自带的 activity / usage 徽标旁）显示硬币图标 + `¥金额`；会话还没有计费记录时不显示。
+- 在输入框下方的状态栏（插件自带的 activity / usage 徽标旁）显示硬币图标 + `¥金额`；会话还没有计费记录时显示 `¥—`，仍可点开先配价目。
 - 点按钮打开面板：`本会话费用` 与总金额，峰时 / 谷时两行（本会话有 token 落在峰时的时候才出现）或统一价，缓存命中 / 未命中输入 / 输出的 token 合计，以及**按模型的明细**（一个会话切了多个模型时分行显示，费用从高到低）。
 - 面板里的「配置价目」进入可视化编辑：每个模型的显示名、匹配规则、单价、峰谷开关、节假日开关，以及全局的时区偏移。
-- 价目保存在本浏览器的 `localStorage`（键 `dsh.session-cost.card.v2`），保存后立即重算，不需要重新折叠日志或重启会话；「恢复默认」丢掉本地价目，回到插件行配置给的默认值。
+- 价目存在本浏览器的 `localStorage`（键 `dsh.session-cost.card.v2`），并同步一份到 profile 的 `session-cost.card.json`；保存后立即重算，不需要重新折叠日志或重启会话；「恢复默认」丢掉本地价目，回到插件行配置给的默认值。
 - 按每条请求的**结算时刻**（`assistant/message` / `assistant/attempt` 事件的时间）判定峰谷；同一步骤的流式样本会被最终结算替换，重试的尝试单独计费。
 - 本条会话下面有子 agent 时，面板顶部把两笔钱**分开列**：`费用合计`（含子 agent）、`主会话`、`子 agent（n）`，下面才是主会话按模型的明细和每个子 agent 各自的费用。没有子 agent 时面板跟以前一样，头部显示 `本会话费用`。
 
@@ -122,4 +124,4 @@ MIT
 
 ---
 
-An English summary: a DSH bundle that adds a session-cost pill under the composer, next to the activity and usage pills. The Host folds billed usage from the session log into per-model token buckets stamped with their settlement minute and computes no money; the Client prices those buckets with an editable rate card (per-model match, peak-pricing and holidays-off-peak switches, windows, rates, plus the UTC offset) stored in `localStorage`, so configuration is visual and takes effect immediately. When the session has sub-agents, the panel also lists what each child session billed — discovered through the Host's session lineage and read from each child's own `sessionCost` buckets — and ends with a total that includes them; a seeded fork's inherited prefix is never billed twice.
+An English summary: a DSH bundle that adds a session-cost pill under the composer, next to the activity and usage pills. The Host folds billed usage from the session log into per-model token buckets stamped with their settlement minute and computes no money; the Client prices those buckets with an editable rate card (per-model match, peak-pricing and holidays-off-peak switches, windows, rates, plus the UTC offset) stored in `localStorage` and mirrored into the profile's `session-cost.card.json`, so configuration is visual and takes effect immediately. When the session has sub-agents, the panel also lists what each child session billed — discovered through the Host's session lineage and read from each child's own `sessionCost` buckets — and ends with a total that includes them; a seeded fork's inherited prefix is never billed twice.
