@@ -129,6 +129,8 @@ const CATALOG = [
   check('buckets kept', result.children[0].models[0].minutes[0][2], 1_000_000)
   check('currency reported', result.currency, 'CNY')
   check('every observation released', disposed, 2)
+  check('complete listing reports no unreadable child', result.omitted?.unreadable, 0)
+  check('complete listing reports no truncated child', result.omitted?.truncated, 0)
 }
 
 // A child the catalog does not name falls back to its session title.
@@ -147,6 +149,35 @@ const CATALOG = [
   }
   const result = await collectChildren(ctxWith({ observe }), 'root', CARD)
   check('broken child skipped', result.children.length, 0)
+  check('broken child is counted as omitted', result.omitted?.unreadable, 1)
+}
+
+// More than the 40-child display cap: the extra rows are reported, not hidden.
+{
+  const many = Array.from({ length: 43 }, (_, index) => ({ session: headerOf(`bulk-${index}`, 'subagent'), descendants: [] }))
+  const observe = async () => ({
+    projections: { values: { sessionCost: { currency: 'CNY', defaultCard: null, models: buckets(0, 1_000_000, 0) } } },
+    [Symbol.dispose]() {},
+  })
+  const result = await collectChildren(ctxWith({ trace: async () => ({ descendants: many }), observe, catalog: async () => [] }), 'root', CARD)
+  check('child listing keeps the 40-row cap', result.children.length, 40)
+  check('children beyond the cap are reported as truncated', result.omitted?.truncated, 3)
+  check('truncated listing reports no unreadable child', result.omitted?.unreadable, 0)
+}
+
+// Empty children skipped before the cap must not be reported as truncated.
+{
+  const many = Array.from({ length: 42 }, (_, index) => ({ session: headerOf(`sparse-${index}`, 'subagent'), descendants: [] }))
+  const observe = async (id) => {
+    const empty = id === 'sparse-0' || id === 'sparse-1'
+    return {
+      projections: { values: { sessionCost: { currency: 'CNY', defaultCard: null, models: empty ? [] : buckets(0, 1_000_000, 0) } } },
+      [Symbol.dispose]() {},
+    }
+  }
+  const result = await collectChildren(ctxWith({ trace: async () => ({ descendants: many }), observe, catalog: async () => [] }), 'root', CARD)
+  check('empty children before the cap leave room for every billable child', result.children.length, 40)
+  check('skipped empty children are not mislabeled as truncated', result.omitted?.truncated, 0)
 }
 
 // Discovery degrades without the sub-agent services or the lineage read.
@@ -236,9 +267,10 @@ const CATALOG = [
 // --------------------------------------------------------- client summation
 
 const fakeReact = {
-  createElement: () => null,
+  createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
   useState: (value) => [value, () => {}],
   useEffect: () => {},
+  useMemo: (factory) => factory(),
   useRef: (value) => ({ current: value === undefined ? null : value }),
   Component: class { constructor(props) { this.props = props } },
 }
@@ -258,7 +290,13 @@ const windowStub = {
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 // eslint-disable-next-line no-new-func
 new Function('window', source)(windowStub)
-const { summarizeTree, normalizeCard, priceSession } = handle.__test
+const {
+  summarizeTree, normalizeCard, priceSession, presentTotal,
+  treePollDelay, initialTreeState, nextTreeState,
+} = handle.__test
+const readTotal = (...args) => (typeof presentTotal === 'function'
+  ? presentTotal(...args)
+  : { kind: undefined, text: undefined, amount: undefined, partialCount: undefined })
 
 const card = normalizeCard({
   preset: 'aliyun-payg',
@@ -297,12 +335,17 @@ check('parent priced alone', OWN, 2)
   check('child rows priced', tree.rows.length, 2)
   check('child output cost', tree.rows[0].cost, 8)
   check('nested child keeps its depth', tree.rows[1].depth, 2)
-  check('nested child cost', tree.rows[1].cost, 0.5)
-  check('running flag carried', tree.rows[0].running, true)
-  check('empty child dropped', tree.rows.some(row => row.id === 'child-3'), false)
-  check('child total', tree.childCost, 8.5)
-  check('grand total adds children', tree.grandTotal, 10.5)
-  check('parent total untouched', tree.self.totalCost, OWN)
+check('nested child cost', tree.rows[1].cost, 0.5)
+check('running flag carried', tree.rows[0].running, true)
+check('empty child dropped', tree.rows.some(row => row.id === 'child-3'), false)
+check('child total', tree.childCost, 8.5)
+check('grand total adds children', tree.grandTotal, 10.5)
+check('parent total untouched', tree.self.totalCost, OWN)
+check('displayed main total is carried into the tree', tree.display?.mainCost, 2)
+check('displayed child rows add to displayed child total', tree.rows.reduce((total, row) => total + row.displayCost, 0), tree.display?.childCost)
+check('displayed child total is 8.5', tree.display?.childCost, 8.5)
+check('displayed grand total adds displayed main and child totals', tree.display?.grandTotal, 10.5)
+check('fully priced tree has no unpriced children', tree.unpricedChildren, 0)
 }
 
 // An unpriced child model keeps its row but reports no money.
@@ -313,6 +356,226 @@ check('parent priced alone', OWN, 2)
   check('unpriced child flagged', tree.rows[0].priced, false)
   check('unpriced child adds nothing', tree.childCost, 0)
   check('grand total stays parent-only', tree.grandTotal, OWN)
+  check('unpriced child is counted for the total status', tree.unpricedChildren, 1)
+  check('displayed grand total stays parent-only', tree.display?.grandTotal, 2)
+}
+
+// Displayed sub-agent rows are rounded first and their displayed sum is the subtotal.
+{
+  const tiny = 1_000 // 0.00004 CNY at peak cache-hit rates.
+  const tinyParent = { currency: 'CNY', models: buckets(tiny, 0, 0) }
+  const tinyChildren = [
+    { id: 'tiny-1', name: 'tiny-1', depth: 1, models: buckets(tiny, 0, 0) },
+    { id: 'tiny-2', name: 'tiny-2', depth: 1, models: buckets(tiny, 0, 0) },
+  ]
+  const tree = summarizeTree(tinyParent, tinyChildren, card)
+  check('tiny exact parent cost stays available', Math.abs(tree.self.totalCost - 0.00004) < 1e-12, true)
+  check('tiny displayed main rounds to zero', tree.display?.mainCost, 0)
+  check('tiny displayed child rows each round to zero', tree.rows[0].displayCost, 0)
+  check('tiny displayed child subtotal is the sum of displayed rows', tree.display?.childCost, 0)
+  check('tiny displayed grand total closes from displayed parts', tree.display?.grandTotal, 0)
+}
+
+// ---------------------------------------------------- status-bar presentation
+
+{
+  const view = {
+    currency: 'CNY',
+    unpricedModels: 0,
+    display: { totalCost: 10.2759, peakCost: 10.2759, offPeakCost: 0, flatCost: 0 },
+  }
+  const tree = {
+    unpricedChildren: 0,
+    display: { mainCost: 10.2759, childCost: 0.6186, grandTotal: 10.8945 },
+    rows: [{ cost: 0.6186 }],
+  }
+
+  const ready = readTotal({ view, tree, status: 'ready', omitted: 0 })
+  check('complete tree shows one four-decimal combined total', ready.text, '¥10.8945')
+  check('complete total is marked ready', ready.kind, 'ready')
+  check('complete total has nothing partial', ready.partialCount, 0)
+
+  const noChildren = readTotal({
+    view,
+    tree: { unpricedChildren: 0, display: { mainCost: 10.2759, childCost: 0, grandTotal: 10.2759 }, rows: [] },
+    status: 'ready',
+    omitted: 0,
+  })
+  check('session without children keeps its main total', noChildren.text, '¥10.2759')
+  check('session without children stays unadorned', noChildren.kind, 'ready')
+
+  const loading = readTotal({ view, tree: null, status: 'loading', omitted: 0 })
+  check('initial loading never claims a precise amount', loading.text, '…')
+  check('initial loading has its own presentation kind', loading.kind, 'loading')
+
+  const unavailable = readTotal({ view, tree: null, status: 'error', omitted: 0 })
+  check('failed first child read marks the main amount as a lower bound', unavailable.text, '¥10.2759+')
+  check('failed first child read is not presented as complete', unavailable.kind, 'unavailable')
+
+  const unpriced = readTotal({
+    view,
+    tree: { ...tree, unpricedChildren: 1 },
+    status: 'ready',
+    omitted: 0,
+  })
+  check('unpriced child adds a partial marker to the single amount', unpriced.text, '¥10.8945+')
+  check('unpriced child is reported as partial', unpriced.kind, 'partial')
+  check('unpriced child is counted', unpriced.partialCount, 1)
+
+  const mixed = readTotal({
+    view: { ...view, unpricedModels: 1 },
+    tree: { ...tree, unpricedChildren: 2 },
+    status: 'ready',
+    omitted: 3,
+  })
+  check('all missing-cost sources add to the partial count', mixed.partialCount, 6)
+  check('mixed missing-cost sources still show one amount', mixed.text, '¥10.8945+')
+
+  const stale = readTotal({ view, tree, status: 'stale', omitted: 0 })
+  check('failed refresh keeps the last combined total', stale.text, '¥10.8945…')
+  check('failed refresh is marked stale', stale.kind, 'stale')
+
+  const stalePartial = readTotal({
+    view,
+    tree: { ...tree, unpricedChildren: 1 },
+    status: 'stale',
+    omitted: 2,
+  })
+  check('stale partial total keeps both honesty markers', stalePartial.text, '¥10.8945+…')
+  check('stale partial total counts every omission', stalePartial.partialCount, 3)
+
+  const usd = readTotal({ view: { ...view, currency: 'USD' }, tree, status: 'ready', omitted: 0 })
+  check('non-CNY total keeps its currency prefix', usd.text, 'USD 10.8945')
+}
+
+// --------------------------------------------------- always-on child polling
+
+{
+  const delayOf = (input) => (typeof treePollDelay === 'function' ? treePollDelay(input) : undefined)
+  check('open panel refreshes children every 6 seconds', delayOf({ open: true, running: false }), 6000)
+  check('closed pill with a running child refreshes every 6 seconds', delayOf({ open: false, running: true }), 6000)
+  check('closed pill with no running child backs off to 15 seconds', delayOf({ open: false, running: false }), 15000)
+  check('open panel with a running child stays at 6 seconds', delayOf({ open: true, running: true }), 6000)
+
+  if (typeof initialTreeState === 'function' && typeof nextTreeState === 'function') {
+    const start = initialTreeState('s1')
+    check('a new pill starts in loading state', start.status, 'loading')
+    check('a new pill starts with no claimed children', start.children.length, 0)
+
+    const child = { id: 'child-1', name: 'agent-1', depth: 1, models: buckets(0, 0, 1_000_000) }
+    const ok = nextTreeState(start, { ok: true, children: [child], omitted: 0 }, 's1')
+    check('first successful read becomes ready', ok.status, 'ready')
+    check('first successful read keeps the child rows', ok.children.length, 1)
+    check('first successful read records host omissions', ok.omitted, 0)
+
+    const same = nextTreeState(ok, { ok: true, children: [JSON.parse(JSON.stringify(child))], omitted: 0 }, 's1')
+    check('an unchanged poll keeps the same state object', same === ok, true)
+
+    const omitted = nextTreeState(ok, { ok: true, children: [child], omitted: 2 }, 's1')
+    check('a changed omission count produces a new ready state', omitted.status, 'ready')
+    check('a changed omission count is carried', omitted.omitted, 2)
+
+    const stale = nextTreeState(ok, { ok: false, reason: 'network' }, 's1')
+    check('a failed refresh keeps the last good children', stale.children.length, 1)
+    check('a failed refresh becomes stale', stale.status, 'stale')
+    check('a failed refresh records its reason', stale.reason, 'network')
+    check('a repeated failure keeps the same stale state', nextTreeState(stale, { ok: false, reason: 'network' }, 's1') === stale, true)
+
+    const recovered = nextTreeState(stale, { ok: true, children: [child], omitted: 0 }, 's1')
+    check('a successful refresh recovers to ready', recovered.status, 'ready')
+
+    const emptyReady = nextTreeState(start, { ok: true, children: [], omitted: 0 }, 's1')
+    const emptyStale = nextTreeState(emptyReady, { ok: false, reason: 'network' }, 's1')
+    check('a failed refresh after a zero-child reading is still stale', emptyStale.status, 'stale')
+
+    const failedFirst = nextTreeState(start, { ok: false, reason: 'session-query-unavailable' }, 's1')
+    check('a failed first read becomes an explicit error state', failedFirst.status, 'error')
+    check('a failed first read never invents children', failedFirst.children.length, 0)
+    check('a failed first read records its reason', failedFirst.reason, 'session-query-unavailable')
+
+    const reset = initialTreeState('s2')
+    const late = nextTreeState(reset, { ok: false, reason: 'network' }, 's1')
+    check('a late response for another session is ignored', late === reset, true)
+    check('a late response cannot backfill old children into a new session', late.children.length, 0)
+    const lateOk = nextTreeState(reset, { ok: true, children: [child], omitted: 0 }, 's1')
+    check('a late success for another session is ignored too', lateOk === reset, true)
+
+    const readyS2 = nextTreeState(reset, { ok: true, children: [], omitted: 0 }, 's2')
+    check('the matching session id is accepted', readyS2.status, 'ready')
+  } else {
+    check('tree polling helpers exist', false, true)
+  }
+}
+
+// ---------------------------------------------------------- summary layout
+
+function flattenText(node, out = []) {
+  if (node === null || node === undefined || typeof node === 'boolean') return out
+  if (Array.isArray(node)) {
+    for (const item of node) flattenText(item, out)
+    return out
+  }
+  if (typeof node === 'string' || typeof node === 'number') {
+    out.push(String(node))
+    return out
+  }
+  if (typeof node === 'object') flattenText(node.children, out)
+  return out
+}
+
+function findNodes(node, predicate, out = []) {
+  if (node === null || node === undefined || typeof node !== 'object') return out
+  if (Array.isArray(node)) {
+    for (const item of node) findNodes(item, predicate, out)
+    return out
+  }
+  if (predicate(node)) out.push(node)
+  findNodes(node.children, predicate, out)
+  return out
+}
+
+{
+  const renderSummary = handle.__test.Summary
+  if (typeof renderSummary === 'function') {
+    const view = priceSession(PARENT, card)
+    const children = [
+      { id: 'child-1', name: 'agent-1', depth: 1, activity: 'running', models: buckets(0, 0, 1_000_000) },
+      { id: 'child-2', name: 'reviewer', depth: 2, path: 'lead/agent-1/reviewer', activity: 'inactive', models: buckets(0, 250_000, 0) },
+    ]
+    const tree = summarizeTree(PARENT, children, card, view)
+    const element = renderSummary({ t: key => key, view, tree, onEdit: () => {} })
+    const texts = flattenText(element)
+    const childDetail = texts.indexOf('panel.subagentDetail')
+    const mainPricing = texts.indexOf('panel.mainPricing')
+    const mainModels = texts.indexOf('panel.mainModels')
+    check('summary puts sub-agent detail before main-session pricing', childDetail !== -1 && childDetail < mainPricing, true)
+    check('summary puts sub-agent detail before the main-session model breakdown', mainPricing !== -1 && mainPricing < mainModels, true)
+    check('summary keeps the edit action last', texts.indexOf('panel.edit') > mainModels, true)
+    check('summary shows main-session displayed total', texts.includes('¥2.0000'), true)
+    check('summary shows sub-agent displayed total', texts.includes('¥8.5000'), true)
+    check('summary labels owner of the pricing split', texts.includes('detail.peak') && texts.includes('panel.mainPricing'), true)
+
+    const tokens = findNodes(element, node => node.props['data-sc-part'] === 'tokens')
+    check('summary renders one token strip', tokens.length, 1)
+    check('token strip has three aligned cells', tokens[0]?.children.filter(child => child && typeof child === 'object').length, 3)
+    check('token labels are separate cells, not one dot-joined line', texts.includes('detail.hit') && texts.includes('detail.miss') && texts.includes('detail.output'), true)
+    check('no combined dot-joined token sentence remains', texts.some(text => text.includes(' · ')), false)
+
+    const mix = findNodes(element, node => node.props['data-sc-part'] === 'mix')
+    check('summary draws one cost-share bar when children cost money', mix.length, 1)
+    check('cost-share bar is decorative for assistive tech', mix[0]?.props['aria-hidden'], true)
+    check('cost-share bar is not focusable', mix[0]?.props.tabIndex, undefined)
+
+    const noChildren = renderSummary({ t: key => key, view, tree: null, onEdit: () => {} })
+    const plainTexts = flattenText(noChildren)
+    check('no-child summary has no sub-agent detail section', plainTexts.includes('panel.subagentDetail'), false)
+    check('no-child summary has no main-session ownership label', plainTexts.includes('panel.mainPricing'), false)
+    check('no-child summary still shows the model group', plainTexts.includes('panel.models'), true)
+    check('plain summary renders tokens as a strip too', findNodes(noChildren, node => node.props['data-sc-part'] === 'tokens').length, 1)
+    check('plain summary has no cost-share bar', findNodes(noChildren, node => node.props['data-sc-part'] === 'mix').length, 0)
+  } else {
+    check('Summary is exposed for structure checks', true, false)
+  }
 }
 
 console.log(failures === 0 ? 'ALL PASS' : `${failures} FAILURES`)

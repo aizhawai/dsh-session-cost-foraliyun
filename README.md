@@ -1,68 +1,82 @@
 # dsh-session-cost-foraliyun
 
-**在 DSH 输入框下方实时显示这条会话花了多少钱——主会话和每个子 agent 分开算，价目按阿里云百炼按量计费、可以自己改。**
+DeepSeek Harness 的会话费用插件。输入框下方会显示当前会话的合计费用，包含主会话和它下面的子 agent。默认按阿里云百炼 DeepSeek 按量计费价目估算，也可以在面板里改成自己的价格。
 
-![费用面板：主会话与子 agent 分开显示](docs/preview.png)
+![状态栏显示合计费用，面板列出主会话与子 agent 的花费和占比](docs/preview.png)
+
+## 显示说明
+
+状态栏正常只显示一个四位小数的金额，比如 `¥10.8945`。它已经包含主会话和所有子 agent，不点开也是完整的；没有子 agent 时就是主会话自己的费用。
+
+点开面板后可以看到：
+
+- 费用合计，以及主会话、子 agent 各占多少，下面有一条占比条；
+- 每个子 agent 的费用，嵌套层级用缩进表示，运行中的会标出来；
+- 主会话的峰时、谷时（或统一价）费用；
+- 主会话的缓存命中、未命中输入、输出 token 数，三列对齐；
+- 主会话按模型拆分的费用，从高到低排列；
+- 「配置价目」入口。
+
+金额统一保留四位小数（0.0001 元）。合计由已经取整的显示值相加，所以面板里的主会话加子 agent 等于合计，子 agent 各行的和也等于子 agent 小计。
+
+有些情况下合计并不完整，状态栏和面板标题会用符号标出来：
+
+- `¥10.8945+`：还有费用没算进去，比如子 agent 没配到价目、某个子会话读取失败，或者子会话数量超过 40 条的上限。面板顶部会写明原因。
+- `¥10.8945…`：最近一次刷新失败，显示的是上次成功汇总的金额，后台会继续重试。
+- `¥10.2759+`：从一开始就没读到子 agent，只能先给出主会话的下界。
+- `…`：第一次汇总还没完成。
+
+## 安装
+
+需要 DSH 0.2.2-rc.5 或更高版本。
+
+在 DSH 会话里让 agent 安装：
 
 ```text
 plugin_manager install_bundle  target=github:aizhawai/dsh-session-cost-foraliyun
 ```
 
-阿里云百炼（Model Studio）的按量计费账单通常要等小时级到 T+1，而且只有账户级汇总，不会告诉你"这次会话、这个子 agent 花了多少"。这个插件按会话粒度、按**结算分钟**实时估算：峰谷自动分段、缓存命中与未命中分开计价、多模型分行，子 agent 的花费也能拆出来。为什么用它、独特优势、每个数字怎么看、怎么配价目 → **[docs/WHY.md](docs/WHY.md)**。
+也可以下载 Release 里的 `.tgz` 作为本地插件安装，或者在「插件 → 添加插件」里选择克隆下来的仓库目录。
 
-## 功能
+安装后刷新一次页面。卸载在插件页面关闭或移除即可。
 
-- 在输入框下方的状态栏（插件自带的 activity / usage 徽标旁）显示硬币图标 + `¥金额`；会话还没有计费记录时显示 `¥—`，仍可点开先配价目。
-- 点按钮打开面板：`本会话费用` 与总金额，峰时 / 谷时两行（本会话有 token 落在峰时的时候才出现）或统一价，缓存命中 / 未命中输入 / 输出的 token 合计，以及**按模型的明细**（一个会话切了多个模型时分行显示，费用从高到低）。
-- 面板里的「配置价目」进入可视化编辑：每个模型的显示名、匹配规则、单价、峰谷开关、节假日开关，以及全局的时区偏移。
-- 价目存在本浏览器的 `localStorage`（键 `dsh.session-cost.card.v2`），并同步一份到 profile 的 `session-cost.card.json`；保存后立即重算，不需要重新折叠日志或重启会话；「恢复默认」丢掉本地价目，回到插件行配置给的默认值。
-- 按每条请求的**结算时刻**（`assistant/message` / `assistant/attempt` 事件的时间）判定峰谷；同一步骤的流式样本会被最终结算替换，重试的尝试单独计费。
-- 本条会话下面有子 agent 时，面板顶部把两笔钱**分开列**：`费用合计`（含子 agent）、`主会话`、`子 agent（n）`，下面才是主会话按模型的明细和每个子 agent 各自的费用。没有子 agent 时面板跟以前一样，头部显示 `本会话费用`。
+## 计价方式
 
-## 安装
+每条请求按结算时刻归入所在的分钟，再按那一分钟的价格计费：
 
-DSH 插件包（bundle）：
+```text
+费用 = (缓存命中 token × 命中价 + 未命中 token × 未命中价 + 输出 token × 输出价) ÷ 1,000,000
+```
 
-**1. GitHub 直装**
+缓存命中取 `cacheReadTokens`；未命中输入取 `inputTokens + cacheWriteTokens`，缓存写入按未命中价计；输出取 `outputTokens`。
 
-在 DSH 会话里对 agent 说「安装 github:aizhawai/dsh-session-cost-foraliyun」，或调用 `plugin_manager` 的 `install_bundle`，target 填 `github:aizhawai/dsh-session-cost-foraliyun`。
+同一步骤的流式样本会被最终结算替换，不会重复相加；重试的请求会重新计费。
 
-**2. Release 附件**
+默认价目 `aliyun-payg` 对应阿里云百炼按量付费：
 
-下载 Release 里的 `.tgz`，把绝对路径发给 agent 安装。
+| 时段 | 缓存命中 | 未命中输入 | 输出 |
+| --- | ---: | ---: | ---: |
+| 高峰（北京时间 08:00–22:00） | 0.04 | 2 | 8 |
+| 谷时（其余时间） | 0.02 | 1 | 4 |
 
-**3. 目录安装**
+单位是元 / 百万 tokens。时区偏移为 480 分钟；周六、周日全天按谷价。是否高峰以请求结算时间为准，跨过 22:00 的长请求不会拆开算。
 
-克隆仓库后在 **插件 → 添加插件** 选择仓库目录。
+## 修改价目
 
-装完刷新一次页面。卸载在 **插件** 页面关闭或移除。
+点状态栏的金额，再点面板右下角的「配置价目」。每个模型可以单独设置：
 
-## 使用
+- 显示名，以及模型匹配规则。匹配规则是模型 id 的大小写不敏感子串，例如 `flash` 可以匹配 `deepseek-v4.1-flash-1214`；多个条目按顺序匹配，先用先匹配到的。
+- 是否启用峰谷计价。关闭后全天一个统一价，只填一组单价。
+- 高峰时段，格式为 `HH:MM-HH:MM`，多段用逗号分隔。起点包含、终点不包含，支持 `22:00-06:00` 这种跨零点的写法。
+- 高峰价和谷时价各自的命中、未命中、输出单价。
+- 节假日是否按谷价。打开后可以用星期按钮选择哪些天全天按谷价，默认周六、周日。
+- 全局的时区偏移，单位是分钟，480 就是北京时间。
 
-1. 点状态栏的 `¥金额`。
-2. 面板显示本会话汇总、token 合计与按模型的明细；没匹配到价目的模型这一行显示「无价目」，徽标金额后面也会多一个「—」。
-3. 有子 agent 时，面板头部是「费用合计」，紧跟着两行 `主会话` 与 `子 agent（n）`，把两笔钱分开；再往下是主会话的峰谷 / token / 按模型明细，以及「子 agent 明细」里每个子会话自己的费用（层级用缩进，运行中会标注）。这块只在面板打开时刷新（运行中的子 agent 每 6 秒更新一次）。
-4. 点「配置价目」后可以：
-   - 改每个模型的 `显示名` 和 `模型匹配`（模型匹配是模型 id 的大小写不敏感子串，例如 `flash` 匹配 `deepseek-v4.1-flash-1017`；先匹配到的条目生效）；
-   - 开关 `峰谷计价`：打开时，`高峰时段` 和 `高峰价` / `谷时价` 两组数字直接显示在这个开关下方；关掉后该模型全天一个价，只留一组 `单价`，汇总里记为「统一价」；
-   - 开关 `节假日按谷价`：打开时，星期几的方格（日 一 二 三 四 五 六）直接显示在这个开关下方，选中的星期几全天按谷价；默认选的是 六 和 日；
-   - 改每个模型的 `高峰时段`（`HH:MM-HH:MM`，可以逗号分隔写多段，本地时间、起点含、终点不含）；
-   - 编辑高峰价 / 谷时价（或统一价）的 命中、未命中、输出（元 / 百万 tokens）；
-   - 添加或删除模型；
-   - 改全局的 `时区偏移（分钟）`，480 就是北京时间。
-5. 点「保存」写入本浏览器并立即生效；「取消」放弃这次修改；「恢复默认」回到默认价目。
+价目保存在浏览器的 `localStorage`（键 `dsh.session-cost.card.v2`），同时写入当前 profile 的 `session-cost.card.json`。同一台机器换一个浏览器打开会读到同一份价目。保存后立即按新价重算当前会话，历史请求也会跟着变。点「恢复默认」会清除本地保存的价目，回到插件配置里的默认值。
 
-## 计价
+## 部署级默认价目
 
-费用 = Σ(每种 token 数 × 对应时段单价) ÷ 1,000,000。
-
-输入 token 分两部分：缓存命中（`cacheReadTokens`）和未命中（`inputTokens` + `cacheWriteTokens`，缓存写入按未命中输入计），输出是 `outputTokens`。
-
-默认价目 `aliyun-payg`（阿里云百炼按量付费）：币种 CNY，时区偏移 480 分钟（北京时间），每天 08:00–22:00 为高峰，其余时段为谷时价（高峰价一半），周六、周日全天按谷价；高峰价为缓存命中输入 0.04、未命中输入 2、输出 8（元 / 百万 tokens），谷时价为 0.02 / 1 / 4。
-
-## 默认价目（部署级）
-
-插件行的 `config` 只提供**默认值**；某个浏览器在面板里保存过价目之后，用自己的那份。默认值等价于下面这段（可以写在 profile 的 `cordis.patch.yml` 里）：
+插件行的 `config` 只决定新浏览器的默认价目。用户自己保存过价目后，以用户保存的为准。默认值等价于下面这段：
 
 ```yaml
 - id: session-cost
@@ -70,8 +84,8 @@ DSH 插件包（bundle）：
   config:
     currency: CNY
     utcOffsetMinutes: 480
-    peakWindows: ['08:00-22:00']   # 没单独设 peakWindows 的模型用这个
-    holidays: [0, 6]               # 0 = 周日；没单独设 holidays 的模型用这个
+    peakWindows: ['08:00-22:00']
+    holidays: [0, 6]               # 0 = 周日
     models:
       - match: flash
         label: DeepSeek Flash
@@ -84,44 +98,34 @@ DSH 插件包（bundle）：
         output: { peak: 8, offPeak: 4 }
 ```
 
-## 实现
+换别的模型时复制一条 `models`，把 `match` 写成模型 id 里比较稳定的一段即可。
 
-- Host 端注册 `sessionCost` 会话投影，只把**每个模型、每一分钟**的 token 桶从会话日志里折叠出来（`assistant/message` / `assistant/attempt` 的用量，按结算时刻入桶），不做计价，因此投影里没有和时段相关的状态，改价目不需要重新折叠。
-- Client 端持有可编辑的价目，把 token 桶按当前时段规则换算成钱，所以改价目 / 开关是纯前端重算，历史会话立即跟着变。
-- 子 agent 的花费走 Host 的另一条只读路由 `GET /api/session-cost/children?session=<会话 id>`：用 `ctx.sessionQuery.traceSession` 顺着会话血缘找出所有 `origin: 'subagent'` 的后代（会话结束也能查到），再用 `ctx.sessionQuery.observeSession` 读出**每个子会话自己的** `sessionCost` token 桶；子 agent 目录（`ctx.subagents.listDescendants`）只用来补充名字和运行状态。Host 依然不报价，Client 用同一份价目给这些桶计价并相加。
-- 两条路由都在 `ctx.inject(['webServer'], …)` 里注册。**不要**写成 `ctx.get('webServer')` 判空：载体是后挂的，判空会在某些启动顺序下把两条路由静默丢掉（1.1.0 就这么丢过一次，表现是 `/api/session-cost/*` 全部 401、面板里没有子 agent 区）。
-- 折叠时会跳过**种子前缀**（`init` 收到的 `inheritedEventCount`）：fork 出来的会话会把祖先事件复制进自己的日志，那些 token 已经在祖先会话里计过一次，再算一遍就是重复计费。投影的 `stateVersion` 因此升到 8。
-- 价目存在浏览器 `localStorage`，并同步一份到 profile 的 `session-cost.card.json`（不进 DSH 设置页）；插件行 `config` 只负责给所有人同一套默认值。
+## 子 agent 费用从哪里来
 
-## 已知限制
+子 agent 跑在独立的会话里，用量写在子会话自己的日志里，父会话日志里只有一条子 agent 的目录记录。因此父会话的费用本身不含子 agent，需要把每个子会话自己的费用读出来再加总。
 
-- 峰谷按结算时刻判定：跨越 08:00 / 22:00 的一次请求整体归入其结算时刻所在的那一段。
-- 子 agent 只统计 `origin: 'subagent'` 的后代会话；用户手动 fork 出来的普通会话算独立会话，不计入这棵树。
-- 子 agent 明细最多列 40 条，按血缘先序排列，嵌套层级用缩进表示。
-- 子 agent 明细依赖 Host 的 `sessionQuery`；该服务不可用时这块整体不显示（本会话自己的费用照常显示，不报错）。
-- 面板关闭时不会查询子 agent，打开后每 6 秒刷新一次；子 agent 刚结束的那一刻最多有 6 秒延迟。
-- 价目存在浏览器 `localStorage`，同时写一份到 profile 的 `session-cost.card.json`（通过 `/api/session-cost/card`），所以同机换浏览器是同一套价；换机器会回到插件行 `config` 的默认值。
-- 价目由使用者维护，不保证与真实账单一致。
+Host 通过只读接口 `GET /api/session-cost/children?session=<会话 id>` 读取这棵会话树：沿会话血缘找出所有子 agent 后代，逐个读取它们各自的 `sessionCost` 用量桶，再由前端按同一份价目计价。界面最多列出 40 条子会话。只统计由 subagent 机制创建的会话，普通 fork 出来的独立会话不计入。
 
-## 文档
+子 agent 的数据在状态栏挂载期间一直刷新：面板打开或有子 agent 运行时每 6 秒一次，关闭且全部结束后降到 15 秒一次；页面不可见时暂停，重新可见或窗口重新获得焦点时立即刷新。
 
-- [docs/WHY.md](docs/WHY.md) —— 特点与独特优势、每个数字怎么看、怎么配价目、常见问题
-- [docs/SUBAGENT-COST.md](docs/SUBAGENT-COST.md) —— 子 agent 花费的实现与踩坑记录（含重复计费实测）
-- [docs/DETAIL.zh.md](docs/DETAIL.zh.md) / [docs/DETAIL.md](docs/DETAIL.md) —— 插件页的详情简介
+## 注意事项
 
-## 开发
+这里的金额是按价目表做的本地估算，不是阿里云账单。实际账单还受优惠、免费额度、缓存计费规则和最小计费单位等影响，最终以阿里云账单为准。
 
-```sh
-node test/fold.mjs      # Host 折叠：分钟桶、样本替换、重试、默认价目
-node test/pricing.mjs   # Client 计价引擎：峰谷、开关、节假日、多模型
-node test/subagent.mjs  # 子 agent：种子前缀不重复计费、血缘发现、汇总相加
-pnpm pack --pack-destination dist
-```
+- 峰谷按请求结算时刻判断。一次请求如果在 22:00 前后完成，整笔会归到结算时刻所在的时段，不拆分。
+- 没有匹配到价目的模型会显示「无价目」，它的费用不会计入合计，金额后面会多一个 `+`。在「配置价目」里补一条规则后即可计入。
+- 只统计会话头里 `origin: 'subagent'` 的后代；普通的手动 fork 算独立会话，不计入当前会话的费用。子会话自己 fork 出来的后代也只看新增用量，继承来的历史不会重复计费。
+- 子 agent 刚启动或刚结束的那一下，状态栏最多有一轮刷新间隔的延迟；面板打开时会立即再拉一次。
+- 所有数据都留在本机。插件只读取本机会话日志和本机价目文件，接口都在本机 DSH 的 GUI 进程里，不联网也不上传内容。
+
+实现细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+## English
+
+Session Cost adds a small cost button under the DSH composer. In its normal state it shows a single four-decimal amount: the cost of the main session plus every sub-agent in its tree, calculated with an editable peak / off-peak rate card. The default card follows Aliyun Model Studio pay-as-you-go pricing for DeepSeek.
+
+Opening the panel shows the main-session / sub-agent split, each child session's own cost, the main session's peak and off-peak totals, token counts, and a per-model breakdown. Rates can be edited in the panel and are stored locally. The plugin reads local session logs only; nothing is uploaded.
 
 ## License
 
 MIT
-
----
-
-An English summary: a DSH bundle that adds a session-cost pill under the composer, next to the activity and usage pills. The Host folds billed usage from the session log into per-model token buckets stamped with their settlement minute and computes no money; the Client prices those buckets with an editable rate card (per-model match, peak-pricing and holidays-off-peak switches, windows, rates, plus the UTC offset) stored in `localStorage` and mirrored into the profile's `session-cost.card.json`, so configuration is visual and takes effect immediately. When the session has sub-agents, the panel also lists what each child session billed — discovered through the Host's session lineage and read from each child's own `sessionCost` buckets — and ends with a total that includes them; a seeded fork's inherited prefix is never billed twice.

@@ -529,12 +529,17 @@ async function collectChildren(ctx, rootId, card) {
     return { children: [], reason: 'lineage-unavailable' }
   }
   const rows = flattenDescendants(trace === null || typeof trace !== 'object' ? [] : trace.descendants, 1, rootId)
-  if (rows.length === 0) return { currency: card.currency, children: [] }
+  const omitted = { unreadable: 0, truncated: 0 }
+  if (rows.length === 0) return { currency: card.currency, children: [], omitted }
   const catalog = await catalogIndex(get, rootId)
 
   const children = []
-  for (const row of rows) {
-    if (children.length >= MAX_CHILDREN) break
+  for (let index = 0; index < rows.length; index += 1) {
+    if (children.length >= MAX_CHILDREN) {
+      omitted.truncated = rows.length - index
+      break
+    }
+    const row = rows[index]
     let observation
     try {
       observation = await query.observeSession(row.id, { projectionMode: 'all' })
@@ -556,12 +561,13 @@ async function collectChildren(ctx, rootId, card) {
       })
     } catch {
       // One unreadable child must not hide the rest of the tree.
+      omitted.unreadable += 1
     } finally {
       const release = observation === undefined || observation === null ? undefined : observation[Symbol.dispose]
       if (typeof release === 'function') release.call(observation)
     }
   }
-  return { currency: card.currency, children }
+  return { currency: card.currency, children, omitted }
 }
 
 /**

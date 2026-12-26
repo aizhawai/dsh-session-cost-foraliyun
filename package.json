@@ -1,9 +1,9 @@
 {
   "name": "dsh-session-cost-foraliyun",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "type": "module",
-  "description": "A DSH composer pill that prices each session with a peak / off-peak rate card, defaulting to Aliyun Model Studio pay-as-you-go DeepSeek billing.",
+  "description": "A DSH composer pill showing the combined cost of a session and its sub-agents, priced with an editable Aliyun Model Studio peak / off-peak rate card.",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -53,8 +53,7 @@
     "LICENSE",
     "locale/*.json",
     "icon.svg",
-    "docs/WHY.md",
-    "docs/SUBAGENT-COST.md",
+    "docs/ARCHITECTURE.md",
     "docs/DETAIL.md",
     "docs/DETAIL.zh.md",
     "docs/preview.png"

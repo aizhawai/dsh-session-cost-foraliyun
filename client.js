@@ -24,11 +24,22 @@ window.__ModuleLoader__.load({
     const NS = 'session-cost'
     const STORAGE_KEY = 'dsh.session-cost.card.v2'
     const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6]
+    // Money is displayed in ten-thousandths of the configured currency
+    // (0.0001 CNY). Totals are built from these integer units so the amounts a
+    // person can read always add up to the total shown beside them.
+    const MONEY_SCALE = 10_000
+    const PREFERS_REDUCED_MOTION = typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches === true
 
     const ZH = {
       'pill.amount': '{amount}',
       'pill.unpriced': '{amount}—',
-      'pill.aria': '会话费用 {amount}，点击查看明细与配置',
+      'pill.aria': '会话费用合计 {amount}，点击查看明细与配置',
+      'pill.loadingAria': '正在汇总会话费用，点击查看明细与配置',
+      'pill.partialAria': '会话费用合计至少 {amount}，仍有费用未计入，点击查看明细与配置',
+      'pill.staleAria': '会话费用合计 {amount}，正在更新，点击查看明细与配置',
+      'pill.unavailableAria': '子 agent 费用暂不可用，仅显示主会话 {amount}，点击查看明细与配置',
       'detail.peak': '峰时',
       'detail.offPeak': '谷时',
       'detail.flat': '统一价',
@@ -37,6 +48,14 @@ window.__ModuleLoader__.load({
       'detail.output': '输出',
       'detail.tokens': '{count} tokens',
       'panel.title': '本会话费用',
+      'panel.mainPricing': '主会话计价',
+      'panel.tokens': 'Tokens',
+      'panel.loading': '正在汇总子 agent 费用…',
+      'panel.unavailable': '子 agent 费用暂不可用，当前不是完整合计。',
+      'panel.stale': '子 agent 费用刷新失败，当前为上次成功汇总。',
+      'panel.partialMain': '{count} 个主会话模型未配置价目，合计未包含。',
+      'panel.partialChildren': '{count} 个子 agent 未配置价目，合计未包含。',
+      'panel.omitted': '{count} 个子会话无法读取或超出上限，合计未包含。',
       'panel.models': '按模型',
       'panel.total': '费用合计',
       'panel.main': '主会话',
@@ -84,7 +103,11 @@ window.__ModuleLoader__.load({
     const EN = {
       'pill.amount': '{amount}',
       'pill.unpriced': '{amount}—',
-      'pill.aria': 'Session cost {amount}, open details and settings',
+      'pill.aria': 'Total session cost {amount}, open details and settings',
+      'pill.loadingAria': 'Adding up session cost, open details and settings',
+      'pill.partialAria': 'Session cost is at least {amount}; some usage is not included, open details and settings',
+      'pill.staleAria': 'Total session cost {amount}, updating, open details and settings',
+      'pill.unavailableAria': 'Sub-agent cost unavailable; showing main session only, {amount}, open details and settings',
       'detail.peak': 'Peak',
       'detail.offPeak': 'Off-peak',
       'detail.flat': 'Flat',
@@ -93,6 +116,14 @@ window.__ModuleLoader__.load({
       'detail.output': 'Output',
       'detail.tokens': '{count} tokens',
       'panel.title': 'Session cost',
+      'panel.mainPricing': 'Main session pricing',
+      'panel.tokens': 'Tokens',
+      'panel.loading': 'Adding up sub-agent cost…',
+      'panel.unavailable': 'Sub-agent cost is unavailable; this is not the complete total.',
+      'panel.stale': 'Sub-agent cost could not refresh; this is the last successful total.',
+      'panel.partialMain': '{count} main-session model(s) have no rate; the total excludes them.',
+      'panel.partialChildren': '{count} sub-agent(s) have no rate; the total excludes them.',
+      'panel.omitted': '{count} sub-session(s) could not be read or exceeded the limit; the total excludes them.',
       'panel.models': 'By model',
       'panel.total': 'Cost total',
       'panel.main': 'Main session',
@@ -205,6 +236,16 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Convert a cost to the integer display unit (0.0001 currency units).
+     * @param value - non-negative cost.
+     * @returns rounded integer units.
+     */
+    function toMoneyUnits(value) {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0
+      return Math.round((value + Number.EPSILON) * MONEY_SCALE)
+    }
+
+    /**
      * Price a whole session payload under one card.
      * @param payload - the `sessionCost` projection value.
      * @param card - rate card in effect.
@@ -216,6 +257,9 @@ window.__ModuleLoader__.load({
       let offPeakCost = 0
       let flatCost = 0
       let peakEnabled = false
+      let peakUnits = 0
+      let offPeakUnits = 0
+      let flatUnits = 0
       const models = Array.isArray(payload.models) ? payload.models : []
       for (const model of models) {
         const entry = rateFor(model.model, card)
@@ -244,11 +288,19 @@ window.__ModuleLoader__.load({
         peakCost += modelPeak
         offPeakCost += modelOffPeak
         flatCost += modelFlat
+        const modelPeakUnits = toMoneyUnits(modelPeak)
+        const modelOffPeakUnits = toMoneyUnits(modelOffPeak)
+        const modelFlatUnits = toMoneyUnits(modelFlat)
+        const modelUnits = modelPeakUnits + modelOffPeakUnits + modelFlatUnits
+        peakUnits += modelPeakUnits
+        offPeakUnits += modelOffPeakUnits
+        flatUnits += modelFlatUnits
         rows.push({
           model: model.name !== '' ? model.name : model.model,
           id: model.model,
           priced: entry !== null,
           cost,
+          displayCost: modelUnits / MONEY_SCALE,
           hitTokens: hit,
           missTokens: miss,
           outputTokens: out,
@@ -266,6 +318,13 @@ window.__ModuleLoader__.load({
         missTokens: rows.reduce((total, row) => total + row.missTokens, 0),
         outputTokens: rows.reduce((total, row) => total + row.outputTokens, 0),
         priced: rows.some(row => row.priced),
+        unpricedModels: rows.filter(row => !row.priced).length,
+        display: {
+          totalCost: (peakUnits + offPeakUnits + flatUnits) / MONEY_SCALE,
+          peakCost: peakUnits / MONEY_SCALE,
+          offPeakCost: offPeakUnits / MONEY_SCALE,
+          flatCost: flatUnits / MONEY_SCALE,
+        },
         models: rows,
       }
     }
@@ -280,10 +339,11 @@ window.__ModuleLoader__.load({
  * @param payload - this session's `sessionCost` projection value.
  * @param children - child payloads served by the Host.
  * @param card - rate card in effect.
+ * @param pricedSelf - the already priced parent view, when the caller has one.
  * @returns the parent view, one row per child, and the tree totals.
  */
-function summarizeTree(payload, children, card) {
-  const self = priceSession(payload, card)
+function summarizeTree(payload, children, card, pricedSelf) {
+  const self = pricedSelf === undefined || pricedSelf === null ? priceSession(payload, card) : pricedSelf
   const rows = []
   for (const child of Array.isArray(children) ? children : []) {
     if (child === null || typeof child !== 'object') continue
@@ -297,11 +357,25 @@ function summarizeTree(payload, children, card) {
       depth: Number.isInteger(child.depth) && child.depth > 0 ? child.depth : 1,
       running: child.activity === 'running',
       cost: view.totalCost,
+      displayCost: view.display.totalCost,
       priced: view.priced,
     })
   }
   const childCost = rows.reduce((total, row) => total + row.cost, 0)
-  return { self, rows, childCost, grandTotal: self.totalCost + childCost }
+  const mainUnits = toMoneyUnits(self.display.totalCost)
+  const childUnits = rows.reduce((total, row) => total + toMoneyUnits(row.displayCost), 0)
+  return {
+    self,
+    rows,
+    childCost,
+    grandTotal: self.totalCost + childCost,
+    unpricedChildren: rows.filter(row => !row.priced).length,
+    display: {
+      mainCost: mainUnits / MONEY_SCALE,
+      childCost: childUnits / MONEY_SCALE,
+      grandTotal: (mainUnits + childUnits) / MONEY_SCALE,
+    },
+  }
 }
 
 // ------------------------------------------------------------- card store
@@ -426,22 +500,44 @@ function summarizeTree(payload, children, card) {
     // ----------------------------------------------------------- child tree
 
     const CHILDREN_ROUTE = '/api/session-cost/children'
+    const TREE_POLL_ACTIVE_MS = 6000
+    const TREE_POLL_IDLE_MS = 15000
+
+    /** Poll faster while the panel is open or a sub-agent is still working. */
+    function treePollDelay({ open, running }) {
+      return open || running ? TREE_POLL_ACTIVE_MS : TREE_POLL_IDLE_MS
+    }
+
+    /** A fresh child-tree state for one session. */
+    function initialTreeState(sessionId) {
+      return {
+        sessionId: typeof sessionId === 'string' ? sessionId : '',
+        status: 'loading',
+        children: [],
+        omitted: 0,
+        reason: null,
+      }
+    }
 
     /**
      * Read the priced child payloads of one session from the Host.
      * @param sessionId - the session whose tree is read.
-     * @returns the child list, or null when the tree is unavailable.
+     * @returns `{ ok: true, children, omitted }` or `{ ok: false, reason }`.
      */
     async function fetchChildren(sessionId) {
-      if (typeof sessionId !== 'string' || sessionId === '') return null
+      if (typeof sessionId !== 'string' || sessionId === '') return { ok: false, reason: 'missing-session' }
       try {
         const response = await fetch(`${CHILDREN_ROUTE}?session=${encodeURIComponent(sessionId)}`, { credentials: 'same-origin' })
-        if (!response.ok) return null
+        if (!response.ok) return { ok: false, reason: `http-${response.status}` }
         const body = await response.json()
-        if (body === null || typeof body !== 'object' || !Array.isArray(body.children)) return null
-        return body.children
+        if (body === null || typeof body !== 'object' || !Array.isArray(body.children)) return { ok: false, reason: 'invalid-response' }
+        if (typeof body.reason === 'string' && body.reason !== '') return { ok: false, reason: body.reason }
+        const raw = body.omitted
+        const unreadable = raw !== null && typeof raw === 'object' && Number.isFinite(raw.unreadable) ? raw.unreadable : 0
+        const truncated = raw !== null && typeof raw === 'object' && Number.isFinite(raw.truncated) ? raw.truncated : 0
+        return { ok: true, children: body.children, omitted: Math.max(0, Math.floor(unreadable + truncated)) }
       } catch {
-        return null
+        return { ok: false, reason: 'network' }
       }
     }
 
@@ -460,6 +556,33 @@ function summarizeTree(payload, children, card) {
       }
     }
 
+    /**
+     * Move a child-tree state through one poll result.
+     *
+     * A late answer for another session is ignored, an unchanged answer keeps
+     * the same object (so React does not re-render), a failed refresh keeps the
+     * last good rows and marks them stale, and a failed first read is explicit.
+     * @param previous - current state.
+     * @param result - normalized fetchChildren result.
+     * @param sessionId - session the request belonged to.
+     * @returns the next state (possibly the same object).
+     */
+    function nextTreeState(previous, result, sessionId) {
+      const base = previous !== null && typeof previous === 'object' ? previous : initialTreeState(sessionId)
+      if (typeof sessionId === 'string' && base.sessionId !== sessionId) return base
+      if (result !== null && typeof result === 'object' && result.ok === true && Array.isArray(result.children)) {
+        const omitted = Number.isFinite(result.omitted) && result.omitted > 0 ? Math.floor(result.omitted) : 0
+        if (base.status === 'ready' && base.omitted === omitted && sameChildren(base.children, result.children)) return base
+        return { sessionId: base.sessionId, status: 'ready', children: result.children, omitted, reason: null }
+      }
+      const reason = result !== null && typeof result === 'object' && typeof result.reason === 'string'
+        ? result.reason
+        : 'children-unavailable'
+      if (base.status === 'ready') return { ...base, status: 'stale', reason }
+      if (base.status === 'stale' || base.status === 'error') return base.reason === reason ? base : { ...base, reason }
+      return { ...base, status: 'error', children: [], omitted: 0, reason }
+    }
+
     // ------------------------------------------------------------- formatting
 
     /**
@@ -469,10 +592,7 @@ function summarizeTree(payload, children, card) {
      */
     function formatAmount(value) {
       if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
-      if (value >= 1) return value.toFixed(2)
-      if (value >= 0.1) return value.toFixed(3)
-      if (value > 0) return value.toFixed(4)
-      return '0.00'
+      return (toMoneyUnits(value) / MONEY_SCALE).toFixed(4)
     }
 
     /**
@@ -492,6 +612,45 @@ function summarizeTree(payload, children, card) {
       return currency === 'CNY' || currency === undefined || currency === null || currency === ''
         ? '¥'
         : `${currency} `
+    }
+
+    /**
+     * The single status-bar and panel-header amount.
+     *
+     * A complete reading is one plain number: the displayed main-session total
+     * plus the displayed sub-agent total. Only states that cannot honestly
+     * claim completeness add a marker: `+` means some usage has no price or
+     * could not be read, an ellipsis means the last good total is being
+     * refreshed, and a bare ellipsis means the first total is still loading.
+     * @param input.view - priced main-session view.
+     * @param input.tree - priced tree, or null while children are unknown.
+     * @param input.status - loading, ready, stale, or error.
+     * @param input.omitted - child sessions the Host could not read or had to truncate.
+     * @returns the presentation kind, display text, amount, and missing-cost count.
+     */
+    function presentTotal({ view, tree, status, omitted = 0 }) {
+      if (status === 'loading') {
+        return { kind: 'loading', text: '…', amount: null, partialCount: 0 }
+      }
+      const prefix = moneyPrefix(view.currency)
+      const mainShown = view.display !== undefined && typeof view.display.totalCost === 'number'
+        ? view.display.totalCost
+        : view.totalCost
+      const partialCount = (Number.isFinite(view.unpricedModels) ? view.unpricedModels : 0)
+        + (tree !== null && tree !== undefined && Number.isFinite(tree.unpricedChildren) ? tree.unpricedChildren : 0)
+        + (Number.isFinite(omitted) && omitted > 0 ? Math.floor(omitted) : 0)
+      if (tree === null || tree === undefined) {
+        const amount = formatAmount(mainShown)
+        return { kind: 'unavailable', text: `${prefix}${amount}+`, amount, partialCount }
+      }
+      const amount = formatAmount(tree.display.grandTotal)
+      if (status === 'stale') {
+        return { kind: 'stale', text: `${prefix}${amount}${partialCount > 0 ? '+' : ''}…`, amount, partialCount }
+      }
+      if (partialCount > 0) {
+        return { kind: 'partial', text: `${prefix}${amount}+`, amount, partialCount }
+      }
+      return { kind: 'ready', text: `${prefix}${amount}`, amount, partialCount: 0 }
     }
 
     // ------------------------------------------------------------------ style
@@ -520,7 +679,7 @@ function summarizeTree(payload, children, card) {
       lineHeight: 'inherit',
       whiteSpace: 'nowrap',
       cursor: 'pointer',
-      transition: 'background 120ms ease, color 120ms ease',
+      transition: PREFERS_REDUCED_MOTION ? 'none' : 'background 120ms ease, color 120ms ease',
     }
 
     // Same treatment as the shipped pills: no outline, only a light grey fill
@@ -589,15 +748,18 @@ function summarizeTree(payload, children, card) {
     const mutedStyle = { color: 'var(--dsw-alias-label-tertiary)' }
 
     const linkButtonStyle = {
+      flex: 'none',
       padding: '2px 0',
       border: 'none',
       background: 'transparent',
       color: 'var(--dsw-alias-brand-primary)',
       font: 'inherit',
+      whiteSpace: 'nowrap',
       cursor: 'pointer',
     }
 
     const smallButtonStyle = {
+      flex: 'none',
       padding: '3px 10px',
       border: '0.5px solid var(--dsw-alias-border-l1)',
       borderRadius: '7px',
@@ -605,6 +767,7 @@ function summarizeTree(payload, children, card) {
       color: 'var(--dsw-alias-label-secondary)',
       font: 'inherit',
       fontSize: '12px',
+      whiteSpace: 'nowrap',
       cursor: 'pointer',
     }
 
@@ -640,6 +803,19 @@ function summarizeTree(payload, children, card) {
     const fieldStyle = { display: 'flex', flexDirection: 'column', gap: '3px', minWidth: 0 }
     const fieldLabelStyle = { ...mutedStyle, fontSize: '11px' }
     const priceGrid = { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '6px' }
+    const tokenGridStyle = { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '8px', marginTop: '6px' }
+    const tokenCellStyle = { display: 'flex', flexDirection: 'column', gap: '1px', minWidth: 0 }
+    const tokenLabelStyle = { ...mutedStyle, fontSize: '11px' }
+    const tokenValueStyle = { color: 'var(--dsw-alias-label-primary)', fontVariantNumeric: 'tabular-nums' }
+    const mixTrackStyle = {
+      display: 'flex',
+      gap: '2px',
+      height: '6px',
+      marginTop: '8px',
+      borderRadius: '3px',
+      overflow: 'hidden',
+      background: 'var(--dsw-alias-bg-layer-2)',
+    }
 
     /** The coin glyph that marks a priced reading. */
     function CoinIcon() {
@@ -698,25 +874,27 @@ function summarizeTree(payload, children, card) {
           style: {
             position: 'relative',
             flex: 'none',
-            width: '30px',
-            height: '17px',
+            width: '38px',
+            height: '24px',
             padding: 0,
             border: 'none',
-            borderRadius: '9px',
+            borderRadius: '12px',
             background: checked ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-border-l2)',
             cursor: 'pointer',
-            transition: 'background 120ms ease',
+            transition: PREFERS_REDUCED_MOTION ? 'none' : 'background 120ms ease',
           },
         }, h('span', {
           style: {
             position: 'absolute',
-            top: '2px',
-            left: checked ? '15px' : '2px',
+            top: '5.5px',
+            left: '4px',
             width: '13px',
             height: '13px',
             borderRadius: '50%',
             background: 'var(--dsw-alias-bg-base)',
-            transition: 'left 120ms ease',
+            transform: checked ? 'translateX(17px)' : 'translateX(0)',
+            transition: PREFERS_REDUCED_MOTION ? 'none' : 'transform 120ms ease',
+            pointerEvents: 'none',
           },
         })))
     }
@@ -734,8 +912,8 @@ function summarizeTree(payload, children, card) {
           'aria-pressed': selected.indexOf(day) !== -1,
           onClick: () => onToggle(day),
           style: {
-            width: '22px',
-            height: '22px',
+            width: '28px',
+            height: '28px',
             padding: 0,
             border: '0.5px solid var(--dsw-alias-border-l1)',
             borderRadius: '6px',
@@ -756,36 +934,74 @@ function summarizeTree(payload, children, card) {
     function Summary({ t, view, onEdit, tree }) {
       const prefix = moneyPrefix(view.currency)
       const parts = []
-      if (view.peakEnabled) parts.push([t('detail.peak'), view.peakCost], [t('detail.offPeak'), view.offPeakCost])
-      if (view.flatCost > 0) parts.push([t('detail.flat'), view.flatCost])
-      const tokenRows = [
-        [t('detail.hit'), view.hitTokens],
-        [t('detail.miss'), view.missTokens],
-        [t('detail.output'), view.outputTokens],
-      ]
+      if (view.peakEnabled) parts.push([t('detail.peak'), view.display.peakCost], [t('detail.offPeak'), view.display.offPeakCost])
+      if (view.display.flatCost > 0) parts.push([t('detail.flat'), view.display.flatCost])
+      const mainUnits = tree !== null ? toMoneyUnits(tree.display.mainCost) : 0
+      const childUnits = tree !== null ? toMoneyUnits(tree.display.childCost) : 0
+      const tokenCell = (key, label, value) => h('div', { key, style: tokenCellStyle },
+        h('span', { style: tokenLabelStyle }, label),
+        h('span', { style: tokenValueStyle }, formatTokens(value)))
+      const tokenStrip = h('div', {
+        style: tokenGridStyle,
+        'data-sc-part': 'tokens',
+        role: 'group',
+        'aria-label': t('panel.tokens'),
+      },
+        tokenCell('hit', t('detail.hit'), view.hitTokens),
+        tokenCell('miss', t('detail.miss'), view.missTokens),
+        tokenCell('output', t('detail.output'), view.outputTokens))
+      const segmentRows = parts.map(([label, value], index) => h('div', { key: `p${index}`, style: rowStyle },
+        h('span', { style: rowLabelStyle }, label),
+        h('span', { style: rowValueStyle }, prefix + formatAmount(value))))
 
       return h('div', null,
-        // With children the panel answers "who spent it": the main session and
-        // the whole sub-agent tree are two separate numbers, and the header
-        // above carries their sum.
+        // With children the panel answers "who spent it" first: the two
+        // displayed parts add to the header, a slim share bar carries the
+        // composition, and the sub-agent rows follow before the main-session
+        // breakdown.
         tree !== null && h('div', null,
           h('div', { style: rowStyle },
             h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, t('panel.main')),
-            h('span', { style: rowValueStyle }, prefix + formatAmount(view.totalCost))),
+            h('span', { style: rowValueStyle }, prefix + formatAmount(tree.display.mainCost))),
           h('div', { style: rowStyle },
             h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, `${t('panel.subagents')} (${tree.rows.length})`),
-            h('span', { style: rowValueStyle }, prefix + formatAmount(tree.childCost)))),
-        parts.length > 0 && h('div', { style: rowStyle },
-          h('span', { style: rowLabelStyle }, parts[0][0]),
-          h('span', { style: rowValueStyle }, prefix + formatAmount(parts[0][1]))),
-        parts.length > 1 && parts.slice(1).map(([label, value], index) => h('div', { key: `p${index}`, style: rowStyle },
-          h('span', { style: rowLabelStyle }, label),
-          h('span', { style: rowValueStyle }, prefix + formatAmount(value)))),
-        h('div', { style: groupStyle },
-          h('div', { style: groupTitleStyle }, t('detail.hit') + ' / ' + t('detail.miss') + ' / ' + t('detail.output')),
-          h('div', { style: rowStyle },
-            h('span', { style: rowLabelStyle }, tokenRows.map(([label, value]) => `${label} ${formatTokens(value)}`).join(' · ')),
-            h('span', { style: rowValueStyle }, ''))),
+            h('span', { style: rowValueStyle }, prefix + formatAmount(tree.display.childCost))),
+          childUnits > 0 && h('div', {
+            'data-sc-part': 'mix',
+            'aria-hidden': true,
+            style: mixTrackStyle,
+          },
+          mainUnits > 0 && h('span', {
+            style: { flexGrow: mainUnits, flexBasis: 0, background: 'var(--dsw-alias-label-tertiary)' },
+          }),
+          h('span', {
+            style: { flexGrow: childUnits, flexBasis: 0, background: 'var(--dsw-alias-brand-primary)' },
+          }))),
+        tree !== null && h('div', { style: groupStyle, 'data-sc-part': 'children' },
+          h('div', { style: groupTitleStyle }, t('panel.subagentDetail')),
+          tree.rows.map((row, index) => h('div', { key: `c${index}`, style: rowStyle, title: row.path },
+            h('span', { style: { ...rowLabelStyle, paddingLeft: `${Math.max(0, row.depth - 1) * 12}px` } },
+              row.name,
+              row.running && h('span', { style: { ...mutedStyle, marginLeft: '6px', fontSize: '11px' } },
+                h('span', {
+                  'aria-hidden': true,
+                  style: {
+                    display: 'inline-block',
+                    width: '6px',
+                    height: '6px',
+                    marginRight: '4px',
+                    borderRadius: '50%',
+                    verticalAlign: 'middle',
+                    background: 'var(--dsw-alias-brand-primary)',
+                  },
+                }, null),
+                t('panel.subagentRunning'))),
+            h('span', { style: { ...rowValueStyle, color: row.priced ? undefined : 'var(--dsw-alias-state-warn-primary)' } },
+              row.priced ? `${prefix}${formatAmount(row.displayCost)}` : t('panel.childUnpriced'))))),
+        h('div', { style: tree !== null ? groupStyle : { marginTop: '2px' } },
+          tree !== null && h('div', { style: groupTitleStyle }, t('panel.mainPricing')),
+          segmentRows,
+          tokenStrip),
         h('div', { style: groupStyle },
           h('div', { style: groupTitleStyle }, tree !== null ? t('panel.mainModels') : t('panel.models')),
           view.models.length === 0
@@ -793,15 +1009,7 @@ function summarizeTree(payload, children, card) {
             : view.models.map((row, index) => h('div', { key: `m${index}`, style: rowStyle },
               h('span', { style: rowLabelStyle }, row.model),
               h('span', { style: { ...rowValueStyle, color: row.priced ? undefined : 'var(--dsw-alias-state-warn-primary)' } },
-                row.priced ? `${prefix}${formatAmount(row.cost)}` : t('panel.noPrice'))))),
-        tree !== null && h('div', { style: groupStyle },
-          h('div', { style: groupTitleStyle }, t('panel.subagentDetail')),
-          tree.rows.map((row, index) => h('div', { key: `c${index}`, style: rowStyle, title: row.path },
-            h('span', { style: { ...rowLabelStyle, paddingLeft: `${Math.max(0, row.depth - 1) * 12}px` } },
-              row.name,
-              row.running && h('span', { style: { ...mutedStyle, marginLeft: '6px', fontSize: '11px' } }, t('panel.subagentRunning'))),
-            h('span', { style: { ...rowValueStyle, color: row.priced ? undefined : 'var(--dsw-alias-state-warn-primary)' } },
-              row.priced ? `${prefix}${formatAmount(row.cost)}` : t('panel.childUnpriced'))))),
+                row.priced ? `${prefix}${formatAmount(row.displayCost)}` : t('panel.noPrice'))))),
         h('div', { style: { display: 'flex', justifyContent: 'flex-end', marginTop: '12px' } },
           h('button', { type: 'button', style: linkButtonStyle, onClick: onEdit }, t('panel.edit'))))
     }
@@ -954,10 +1162,13 @@ function summarizeTree(payload, children, card) {
       const [draft, setDraft] = React.useState(null)
       const [saved, setSaved] = React.useState(false)
       const [card, setCard] = React.useState(null)
-      const [children, setChildren] = React.useState([])
+      const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
+      const [treeState, setTreeState] = React.useState(() => initialTreeState(sessionId))
       const rootRef = React.useRef(null)
       const panelRef = React.useRef(null)
-      const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
+      const triggerRef = React.useRef(null)
+      const runningChild = treeState.sessionId === sessionId
+        && treeState.children.some(child => child !== null && typeof child === 'object' && child.activity === 'running')
 
       const defaultCard = payload !== undefined && payload !== null && payload.defaultCard !== undefined
         ? payload.defaultCard
@@ -978,33 +1189,125 @@ function summarizeTree(payload, children, card) {
       }, [defaultCard])
 
       React.useEffect(() => {
-        if (!open) return undefined
+        setTreeState(previous => (previous.sessionId === sessionId ? previous : initialTreeState(sessionId)))
+        if (sessionId === '') return undefined
         let cancelled = false
         let timer = null
-        // The tree is only read while the panel is open: a running child costs
-        // change as it streams, so poll, but never wake the Host for a closed pill.
-        const load = () => {
-          fetchChildren(sessionId).then((list) => {
-            if (cancelled || list === null) return
-            setChildren((previous) => (sameChildren(previous, list) ? previous : list))
+        let inFlight = false
+        const hidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
+        const clear = () => {
+          if (timer !== null) {
+            window.clearTimeout(timer)
+            timer = null
+          }
+        }
+        const delay = treePollDelay({ open, running: runningChild })
+        const schedule = () => {
+          if (cancelled || hidden() || timer !== null) return
+          timer = window.setTimeout(tick, delay)
+        }
+        // The status bar needs the tree even while the panel is closed. Requests
+        // are serial, fast while open or while a child runs, slower when idle,
+        // and suspended while the page is hidden.
+        const tick = () => {
+          if (cancelled || inFlight || hidden()) return
+          clear()
+          inFlight = true
+          fetchChildren(sessionId).then((result) => {
+            inFlight = false
+            if (cancelled) return
+            setTreeState(previous => nextTreeState(previous, result, sessionId))
+            schedule()
           })
         }
-        load()
-        if (typeof window !== 'undefined' && typeof window.setInterval === 'function') {
-          timer = window.setInterval(load, 6000)
+        const wake = () => {
+          if (cancelled || hidden() || inFlight) return
+          clear()
+          tick()
+        }
+        const onVisibility = () => {
+          if (hidden()) clear()
+          else wake()
+        }
+        tick()
+        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+          document.addEventListener('visibilitychange', onVisibility)
+        }
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('focus', wake)
         }
         return () => {
           cancelled = true
-          if (timer !== null) window.clearInterval(timer)
+          clear()
+          if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+            document.removeEventListener('visibilitychange', onVisibility)
+          }
+          if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('focus', wake)
+          }
         }
-      }, [open, sessionId])
+      }, [sessionId, open, runningChild])
 
       React.useEffect(() => {
         if (!open) return undefined
+        const dialog = panelRef.current
+        if (dialog !== null && typeof dialog.focus === 'function') dialog.focus()
+        return undefined
+      }, [open])
+
+      React.useEffect(() => {
+        if (!open || !editing) return undefined
+        const dialog = panelRef.current
+        if (dialog === null || typeof dialog.querySelector !== 'function') return undefined
+        const firstInput = dialog.querySelector('input:not([disabled])')
+        if (firstInput !== null && typeof firstInput.focus === 'function') firstInput.focus()
+        return undefined
+      }, [open, editing])
+
+      React.useEffect(() => {
+        if (!open) return undefined
+        const focusableItems = () => {
+          const dialog = panelRef.current
+          if (dialog === null || typeof dialog.querySelectorAll !== 'function') return []
+          return Array.from(dialog.querySelectorAll(
+            'button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+          ))
+        }
         const onKey = (event) => {
-          if (event.key !== 'Escape') return
-          if (editing) setEditing(false)
-          else setOpen(false)
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            if (editing) setEditing(false)
+            else {
+              setOpen(false)
+              const trigger = triggerRef.current
+              if (trigger !== null && typeof trigger.focus === 'function') trigger.focus()
+            }
+            return
+          }
+          if (event.key !== 'Tab') return
+          const items = focusableItems()
+          const dialog = panelRef.current
+          if (items.length === 0) {
+            event.preventDefault()
+            if (dialog !== null && typeof dialog.focus === 'function') dialog.focus()
+            return
+          }
+          const first = items[0]
+          const last = items[items.length - 1]
+          const active = typeof document !== 'undefined' ? document.activeElement : null
+          if (active === dialog || !items.includes(active)) {
+            event.preventDefault()
+            const target = event.shiftKey ? last : first
+            if (target !== null && typeof target.focus === 'function') target.focus()
+            return
+          }
+          if (event.shiftKey && active === first) {
+            event.preventDefault()
+            if (typeof last.focus === 'function') last.focus()
+          } else if (!event.shiftKey && active === last) {
+            event.preventDefault()
+            if (typeof first.focus === 'function') first.focus()
+          }
         }
         const onDown = (event) => {
           const root = rootRef.current
@@ -1022,17 +1325,43 @@ function summarizeTree(payload, children, card) {
         }
       }, [open, editing])
 
-      if (payload === undefined || payload === null || card === null) return null
+      const view = React.useMemo(() => {
+        if (payload === undefined || payload === null || card === null) return null
+        return priceSession(payload, card)
+      }, [payload, card])
+      const treeSnapshot = treeState.sessionId === sessionId && (treeState.status === 'ready' || treeState.status === 'stale')
+        ? treeState.children
+        : null
+      const tree = React.useMemo(() => {
+        if (view === null || treeSnapshot === null) return null
+        return summarizeTree(payload, treeSnapshot, card, view)
+      }, [payload, treeSnapshot, card, view])
 
-      const view = priceSession(payload, card)
-      const billed = view.hitTokens + view.missTokens + view.outputTokens
-      const tree = summarizeTree(payload, children, card)
+      if (view === null) return null
+
+      const currentStatus = treeState.sessionId === sessionId ? treeState.status : 'loading'
+      const omitted = treeState.sessionId === sessionId ? treeState.omitted : 0
+      const presentation = presentTotal({ view, tree, status: currentStatus, omitted })
       // A tree whose children all billed nothing has no row worth a heading.
-      const pricedTree = tree.rows.length > 0 ? tree : null
-      // The button stays reachable before the first billed call so the rate card
-      // can still be edited (or repaired) from an empty session.
-      const amount = moneyPrefix(view.currency) + formatAmount(view.totalCost)
-      const text = t(view.priced && billed > 0 ? 'pill.amount' : 'pill.unpriced', { amount })
+      const displayTree = tree !== null && tree.rows.length > 0 ? tree : null
+      const spokenAmount = presentation.amount === null ? '' : moneyPrefix(view.currency) + presentation.amount
+      const ariaKey = presentation.kind === 'ready'
+        ? 'pill.aria'
+        : presentation.kind === 'loading'
+          ? 'pill.loadingAria'
+          : presentation.kind === 'partial'
+            ? 'pill.partialAria'
+            : presentation.kind === 'stale'
+              ? 'pill.staleAria'
+              : 'pill.unavailableAria'
+      const ariaLabel = t(ariaKey, { amount: spokenAmount })
+      const warnings = []
+      if (currentStatus === 'loading') warnings.push({ key: 'panel.loading' })
+      if (currentStatus === 'error') warnings.push({ key: 'panel.unavailable' })
+      if (currentStatus === 'stale') warnings.push({ key: 'panel.stale' })
+      if (view.unpricedModels > 0) warnings.push({ key: 'panel.partialMain', count: view.unpricedModels })
+      if (tree !== null && tree.unpricedChildren > 0) warnings.push({ key: 'panel.partialChildren', count: tree.unpricedChildren })
+      if (omitted > 0) warnings.push({ key: 'panel.omitted', count: omitted })
 
       const toggle = () => {
         const root = rootRef.current
@@ -1103,18 +1432,32 @@ function summarizeTree(payload, children, card) {
           }),
           onRemove: (index) => setDraft({ ...draft, models: draft.models.filter((entry, position) => position !== index) }),
         })
-        : h(Summary, { t, view, onEdit: startEdit, tree: pricedTree })
+        : h(Summary, { t, view, onEdit: startEdit, tree: displayTree })
 
       const panelElement = open
         ? h('div', {
+          ref: panelRef,
           role: 'dialog',
           'aria-label': t('panel.title'),
+          'aria-busy': presentation.kind === 'loading' ? true : undefined,
+          tabIndex: -1,
           style: { ...panelStyle, ...(createPortal !== null ? panelPosition : { position: 'static', width: '100%' }) },
         },
         h('div', { style: headerStyle },
-          h('span', { style: headerTitleStyle }, pricedTree !== null ? t('panel.total') : t('panel.title')),
-          h('span', { style: headerValueStyle }, pricedTree !== null ? moneyPrefix(view.currency) + formatAmount(pricedTree.grandTotal) : amount)),
+          h('span', { style: headerTitleStyle }, displayTree !== null ? t('panel.total') : t('panel.title')),
+          h('span', { style: headerValueStyle }, presentation.text)),
         h('div', { style: bodyStyle },
+          warnings.length > 0 && h('div', {
+            role: 'status',
+            'aria-live': 'polite',
+            style: { marginBottom: '8px', fontSize: '11px', lineHeight: '16px' },
+          }, warnings.map((warning, index) => h('div', {
+            key: `${warning.key}-${index}`,
+            style: {
+              marginTop: index === 0 ? 0 : '2px',
+              color: warning.key === 'panel.loading' ? undefined : 'var(--dsw-alias-state-warn-primary)',
+            },
+          }, t(warning.key, warning.count === undefined ? {} : { count: warning.count })))),
           saved && h('div', { style: { ...mutedStyle, fontSize: '11px', marginBottom: '6px' } }, t('panel.saved')),
           body))
         : null
@@ -1122,22 +1465,24 @@ function summarizeTree(payload, children, card) {
       const floating = panelElement === null
         ? null
         : createPortal !== null
-          ? createPortal(h('div', { ref: panelRef }, panelElement), document.body)
-          : h('div', { ref: panelRef, style: { position: 'absolute', bottom: '100%', left: 0, zIndex: 5, width: '340px' } }, panelElement)
+          ? createPortal(panelElement, document.body)
+          : h('div', { style: { position: 'absolute', bottom: '100%', left: 0, zIndex: 5, width: '340px' } }, panelElement)
 
       return h('span', { ref: rootRef, 'data-composer-stat': 'cost', style: anchorStyle },
         h('button', {
+          ref: triggerRef,
           type: 'button',
           style: open || hovered ? pillActiveStyle : pillStyle,
           'aria-expanded': open,
           'aria-haspopup': 'dialog',
-          'aria-label': t('pill.aria', { amount }),
+          'aria-busy': presentation.kind === 'loading' ? true : undefined,
+          'aria-label': ariaLabel,
           onClick: toggle,
           onPointerEnter: () => setHovered(true),
           onPointerLeave: () => setHovered(false),
           onFocus: () => setHovered(true),
           onBlur: () => setHovered(false),
-        }, h(CoinIcon, null), text),
+        }, h(CoinIcon, null), presentation.text),
         floating)
     }
 
@@ -1182,7 +1527,10 @@ function summarizeTree(payload, children, card) {
         }, guarded(CostPill)))
       },
       // Exposed for `test/pricing.mjs`; not part of the runtime contract.
-      __test: { priceSession, normalizeCard, segmentOf, parseWindow, summarizeTree },
+      __test: {
+        priceSession, normalizeCard, segmentOf, parseWindow, summarizeTree, formatAmount, presentTotal,
+        treePollDelay, initialTreeState, nextTreeState, Summary, messages: { zh: ZH, en: EN },
+      },
     }
   },
 })

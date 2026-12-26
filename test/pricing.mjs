@@ -37,7 +37,7 @@ function requireStub(id) {
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 // eslint-disable-next-line no-new-func
 new Function('window', source)(windowStub)
-const { priceSession, normalizeCard } = handle.__test
+const { priceSession, normalizeCard, formatAmount } = handle.__test
 
 const MIN = 60_000
 const PEAK_MINUTE = Math.floor(Date.UTC(2026, 11, 3, 2, 0, 0) / MIN) // Thursday 10:00 Beijing
@@ -162,9 +162,45 @@ check('peak output', priceSession(payload(PEAK_MINUTE, 0, 0, 1_000_000), card())
 {
   const typed = normalizeCard({ models: [{ match: 'flash', cacheMiss: { peak: '0.05', offPeak: '0.5' } }] }, card())
   check('typed decimal price survives', typed.models[0].cacheMiss.peak, 0.05)
-  check('typed decimal off-peak survives', typed.models[0].cacheMiss.offPeak, 0.5)
-  const negativeOffset = normalizeCard({ utcOffsetMinutes: '-480', models: [FLASH] }, card())
-  check('negative offset survives', negativeOffset.utcOffsetMinutes, -480)
+check('typed decimal off-peak survives', typed.models[0].cacheMiss.offPeak, 0.5)
+const negativeOffset = normalizeCard({ utcOffsetMinutes: '-480', models: [FLASH] }, card())
+check('negative offset survives', negativeOffset.utcOffsetMinutes, -480)
+}
+
+// ------------------------------------------------------- display precision
+
+check('display keeps four decimals for a total', formatAmount(10.8945), '10.8945')
+check('display keeps four decimals for a whole number', formatAmount(8), '8.0000')
+check('display prints a real zero as four decimals', formatAmount(0), '0.0000')
+check('display marks a missing amount with a dash', formatAmount(Number.NaN), '—')
+check('display rounds half up at the fourth decimal', formatAmount(0.00005), '0.0001')
+
+// Displayed parts are rounded first, then added, so what the eye adds up closes.
+{
+  const tiny = 1_000 // 1,000 peak cache-hit tokens cost 0.00004 with FLASH rates.
+  const view = priceSession({
+    currency: 'CNY',
+    models: [
+      { model: 'deepseek-v4.1-flash-a', name: 'Flash A', minutes: [[PEAK_MINUTE, tiny, 0, 0], [NIGHT_MINUTE, 0, 0, 1]] },
+      { model: 'deepseek-v4.1-flash-b', name: 'Flash B', minutes: [[PEAK_MINUTE, tiny, 0, 0], [NIGHT_MINUTE, 0, 0, 1]] },
+    ],
+  }, card())
+  const rowSum = view.models.map(row => row.displayCost).reduce((total, value) => total + value, 0)
+  const segmentSum = view.display.peakCost + view.display.offPeakCost + view.display.flatCost
+  check('each model row carries its displayed cost', typeof view.models[0].displayCost, 'number')
+  check('displayed model rows add to displayed main total', Math.round(rowSum * 1e4) / 1e4, view.display.totalCost)
+  check('displayed peak, off-peak and flat add to displayed main total', Math.round(segmentSum * 1e4) / 1e4, view.display.totalCost)
+  check('exact total is still the unrounded sum', Math.abs(view.totalCost - rowSum) > 1e-12, true)
+  check('two sub-unit rows display as one closed zero total', view.display.totalCost, 0)
+}
+
+{
+  const view = priceSession({
+    currency: 'CNY',
+    models: [{ model: 'mystery-1', name: 'mystery-1', minutes: [[PEAK_MINUTE, 0, 1_000, 0]] }],
+  }, card())
+  check('unpriced model count is reported for the total', view.unpricedModels, 1)
+  check('priced model leaves unpriced count at zero', priceSession(payload(PEAK_MINUTE, 0, 1_000_000), card()).unpricedModels, 0)
 }
 
 console.log(failures === 0 ? 'ALL PASS' : `${failures} FAILURES`)
