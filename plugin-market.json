@@ -34,8 +34,8 @@
         "en": "Session cost for Aliyun pay-as-you-go"
       },
       "description": {
-        "zh": "输入框下方的费用徽标：按阿里云百炼的峰谷价目实时估算这条会话花了多少，主会话和每个子 agent 分开列，价目可以自己改。官方账单要等小时级到 T+1，这里当场就能看到。",
-        "en": "A composer pill that prices the session as it runs with Aliyun Model Studio peak / off-peak rates, splitting the main session from each sub-agent, with an editable rate card."
+        "zh": "输入框下方的费用徽标：按阿里云百炼的峰谷价目实时估算这条会话花了多少，状态栏直接显示主会话和子 agent 的合计，点开可看每个子会话各花了多少，价目可以自己改。",
+        "en": "A composer pill that prices a session and its sub-agents as it runs with Aliyun Model Studio peak / off-peak rates. The status bar shows their combined total, and the panel breaks it down by session and model with an editable rate card."
       },
       "icon": "https://cdn.jsdelivr.net/gh/aizhawai/dsh-session-cost-foraliyun@main/icon.svg",
       "author": "aizhawai",
@@ -71,6 +71,18 @@
         "labels": ["aliyun", "cost"]
       },
       "versions": [
+        {
+          "version": "1.3.0",
+          "publishTimestamp": 1798269702,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/aizhawai/dsh-session-cost-foraliyun",
+            "commit": "9023128d1d4ecdca9c0692bbe14f1af4f7e327a2"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5"
+          }
+        },
         {
           "version": "1.2.0",
           "publishTimestamp": 1796353384,
